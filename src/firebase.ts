@@ -171,3 +171,142 @@ export async function updateMultipleTestTypes(testIds: string[], testType: strin
     handleFirestoreError(error, OperationType.UPDATE, 'tests (multiple)');
   }
 }
+
+// Analytics and Profiles
+
+import { TestAttemptRecord, UserProfile } from './types';
+import { setDoc, increment } from 'firebase/firestore';
+
+export async function saveTestAttempt(userId: string, attemptData: Omit<TestAttemptRecord, 'userId' | 'createdAt'>) {
+  const pathForWrite = 'test_attempts';
+  try {
+    const docRef = await addDoc(collection(db, pathForWrite), {
+      ...attemptData,
+      userId,
+      createdAt: serverTimestamp(),
+    });
+    
+    // Update User Profile stats
+    await updateUserStats(userId, attemptData.totalQuestions, attemptData.correctCount);
+    
+    return docRef.id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, pathForWrite);
+  }
+}
+
+export async function getTestAttempts(userId: string): Promise<TestAttemptRecord[]> {
+  const pathForList = 'test_attempts';
+  try {
+    const q = query(
+      collection(db, pathForList),
+      where('userId', '==', userId)
+    );
+    const querySnapshot = await getDocs(q);
+    const attempts: TestAttemptRecord[] = [];
+    querySnapshot.forEach((doc) => {
+      attempts.push({ id: doc.id, ...doc.data() } as any);
+    });
+    return attempts.sort((a, b) => {
+       const timeA = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
+       const timeB = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
+       return timeB - timeA;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, pathForList);
+    return [];
+  }
+}
+
+export async function getUserProfile(userId: string, name: string): Promise<UserProfile> {
+  const pathForGet = `users/${userId}`;
+  try {
+    const docRef = doc(db, 'users', userId);
+    const docSnap = await getDocFromServer(docRef);
+    
+    const today = new Date().toISOString().split('T')[0];
+    
+    if (docSnap.exists()) {
+      const data = docSnap.data() as UserProfile;
+      // Streak logic
+      let newStreak = data.currentStreak || 0;
+      if (data.lastActiveDate !== today) {
+        const yesterday = new Date();
+        yesterday.setDate(yesterday.getDate() - 1);
+        if (data.lastActiveDate === yesterday.toISOString().split('T')[0]) {
+          newStreak += 1;
+        } else {
+          newStreak = 1;
+        }
+        await updateDoc(docRef, { currentStreak: newStreak, lastActiveDate: today });
+        data.currentStreak = newStreak;
+        data.lastActiveDate = today;
+      }
+      return data;
+    } else {
+      const newProfile: UserProfile = {
+        userId,
+        name,
+        totalMockTests: 0,
+        totalQuestionsSolved: 0,
+        correctQuestionsTotal: 0,
+        currentStreak: 1,
+        lastActiveDate: today,
+        achievements: ['First Login'],
+      };
+      await setDoc(docRef, newProfile);
+      return newProfile;
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, pathForGet);
+    throw error;
+  }
+}
+
+export async function updateUserStats(userId: string, questionsSolved: number, correctQuestions: number) {
+  try {
+    const docRef = doc(db, 'users', userId);
+    const docSnap = await getDocFromServer(docRef);
+    if (!docSnap.exists()) return;
+    
+    const data = docSnap.data() as UserProfile;
+    
+    // Check for new achievements
+    const newAchievements = [...(data.achievements || [])];
+    const newTotalTests = (data.totalMockTests || 0) + 1;
+    const newTotalQs = (data.totalQuestionsSolved || 0) + questionsSolved;
+    
+    if (newTotalTests === 1 && !newAchievements.includes('First Mock Completed')) {
+      newAchievements.push('First Mock Completed');
+    }
+    if (newTotalTests === 10 && !newAchievements.includes('10 Mocks Completed')) {
+      newAchievements.push('10 Mocks Completed');
+    }
+    if (newTotalQs >= 100 && !newAchievements.includes('100 Questions Solved')) {
+      newAchievements.push('100 Questions Solved');
+    }
+    if (newTotalQs >= 1000 && !newAchievements.includes('1000 Questions Solved')) {
+      newAchievements.push('1000 Questions Solved');
+    }
+    if (data.currentStreak >= 7 && !newAchievements.includes('7-Day Streak')) {
+      newAchievements.push('7-Day Streak');
+    }
+
+    await updateDoc(docRef, {
+      totalMockTests: increment(1),
+      totalQuestionsSolved: increment(questionsSolved),
+      correctQuestionsTotal: increment(correctQuestions),
+      achievements: newAchievements
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${userId}`);
+  }
+}
+
+export async function updateUserTargetExam(userId: string, targetExam: string) {
+  try {
+    await updateDoc(doc(db, 'users', userId), { targetExam });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${userId}`);
+  }
+}

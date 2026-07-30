@@ -2,7 +2,7 @@ import React, { useState, useRef, ChangeEvent, useEffect, Suspense, lazy } from 
 import { FileUp, BookOpenCheck, Settings, Search, CheckCircle2, AlertTriangle, FileText, Download, X, SearchCheck, ChevronDown, Check, Loader2, Image as ImageIcon, BarChart2, Target, LogIn, LogOut, Save, Library, Trash2, Edit2, Play, BrainCircuit, Folder, FolderOpen, MoreHorizontal, MoveRight, CheckSquare } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { processDocument } from './gemini';
-import { ExtractedQuestion } from './types';
+import { ExtractedQuestion, TestAttemptRecord } from './types';
 import { cn } from './lib/utils';
 import { auth, signInWithGoogle, logoutUser, saveTest, getSavedTests, deleteTest, updateTestTitleAndCategory, updateTestType, updateMultipleTestTypes, SavedTest } from './firebase';
 import { onAuthStateChanged, User } from 'firebase/auth';
@@ -11,9 +11,15 @@ import remarkGfm from 'remark-gfm';
 
 const NotesToMcqGenerator = lazy(() => import('./components/NotesToMcqGenerator').then(module => ({ default: module.NotesToMcqGenerator })));
 
+import { ProfileView } from './components/ProfileView';
+import { AnalyticsDashboard } from './components/AnalyticsDashboard';
+import { saveTestAttempt } from './firebase';
+
+import { getTestAttempts } from './firebase';
+
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
-  const [appView, setAppView] = useState<'create' | 'library' | 'notes'>('create');
+  const [appView, setAppView] = useState<'create' | 'library' | 'notes' | 'profile'>('create');
   
   const [files, setFiles] = useState<File[]>([]);
   const [useGoogleSearch, setUseGoogleSearch] = useState<boolean>(true);
@@ -23,6 +29,10 @@ export default function App() {
   const [attempts, setAttempts] = useState<Record<number, { selected: string, isCorrect: boolean }>>({});
   const [isDashboardView, setIsDashboardView] = useState<boolean>(false);
   const [hasAutoTransitioned, setHasAutoTransitioned] = useState<boolean>(false);
+  
+  const [startTime, setStartTime] = useState<number | null>(null);
+  const [timeSpent, setTimeSpent] = useState<number>(0);
+  const [testHistory, setTestHistory] = useState<TestAttemptRecord[]>([]);
   
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -136,6 +146,8 @@ export default function App() {
     setSaveSuccess(false);
     setCurrentTestTitle('');
     setCurrentTestId(null);
+    setStartTime(null);
+    setTimeSpent(0);
   };
 
   const handleAnswer = React.useCallback((index: number, optionKey: string, isCorrect: boolean) => {
@@ -146,14 +158,95 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (results && results.length > 0 && !isDashboardView && startTime === null) {
+      setStartTime(Date.now());
+    }
+  }, [results, isDashboardView, startTime]);
+
+  useEffect(() => {
     if (results && results.length > 0 && Object.keys(attempts).length === results.length && !isDashboardView && !hasAutoTransitioned) {
       const timer = setTimeout(() => {
         setIsDashboardView(true);
         setHasAutoTransitioned(true);
+        
+        let finalTimeSpent = 0;
+        if (startTime) {
+          finalTimeSpent = Math.floor((Date.now() - startTime) / 1000);
+          setTimeSpent(finalTimeSpent);
+        }
+        
+        // Save Attempt to Firestore
+        if (user && currentTestId) {
+          saveCurrentAttempt(finalTimeSpent);
+        }
+
       }, 800); // 800ms gives just enough time to see the check/X before sliding to stats
       return () => clearTimeout(timer);
     }
-  }, [attempts, results, isDashboardView, hasAutoTransitioned]);
+  }, [attempts, results, isDashboardView, hasAutoTransitioned, startTime, user, currentTestId]);
+  
+  const saveCurrentAttempt = async (spentSeconds: number) => {
+    if (!user || !results) return;
+    const correctCount = Object.values(attempts).filter(a => a.isCorrect).length;
+    const incorrectCount = Object.keys(attempts).length - correctCount;
+    const skippedCount = results.length - Object.keys(attempts).length;
+    const scorePercentage = (correctCount / results.length) * 100;
+    
+    const subjectScores: Record<string, { correct: number, total: number }> = {};
+    const topicScores: Record<string, { correct: number, total: number }> = {};
+    
+    results.forEach((q, idx) => {
+       const sub = q.subject || 'General';
+       const topic = q.topic || sub;
+       if (!subjectScores[sub]) subjectScores[sub] = { correct: 0, total: 0 };
+       if (!topicScores[topic]) topicScores[topic] = { correct: 0, total: 0 };
+       subjectScores[sub].total++;
+       topicScores[topic].total++;
+       if (attempts[idx]?.isCorrect) {
+          subjectScores[sub].correct++;
+          topicScores[topic].correct++;
+       }
+    });
+
+    try {
+      await saveTestAttempt(user.uid, {
+        testId: currentTestId || 'unknown',
+        title: currentTestTitle || 'Quiz',
+        category: 'Mixed',
+        startTime: startTime || Date.now(),
+        endTime: Date.now(),
+        totalTimeSeconds: spentSeconds,
+        totalQuestions: results.length,
+        correctCount,
+        incorrectCount,
+        skippedCount,
+        scorePercentage,
+        subjectScores,
+        topicScores
+      });
+    } catch (error) {
+      console.error("Failed to save attempt analytics", error);
+    }
+  };
+  
+  useEffect(() => {
+    if (isDashboardView && user) {
+      getTestAttempts(user.uid).then(attemptsData => {
+         setTestHistory(attemptsData);
+      }).catch(console.error);
+    }
+  }, [isDashboardView, user]);
+
+  const handleViewAnalytics = () => {
+    setIsDashboardView(true);
+    if (startTime && timeSpent === 0) {
+      const finalTimeSpent = Math.floor((Date.now() - startTime) / 1000);
+      setTimeSpent(finalTimeSpent);
+      if (user && currentTestId && !hasAutoTransitioned) {
+         saveCurrentAttempt(finalTimeSpent);
+      }
+    }
+  };
 
   const exportJSON = () => {
     if (!results) return;
@@ -216,6 +309,18 @@ export default function App() {
                   My Tests
                 </button>
                 <button
+                  onClick={() => setAppView(appView === 'profile' ? 'create' : 'profile')}
+                  className={cn(
+                    "hidden sm:flex items-center gap-2 px-3 py-1.5 border rounded text-[10px] font-bold uppercase tracking-widest transition-colors",
+                    appView === 'profile' ? "bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-400" : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                  )}
+                >
+                  <div className="w-4 h-4 bg-cyan-100 dark:bg-cyan-900/30 rounded-full flex items-center justify-center text-cyan-600 dark:text-cyan-400 text-[8px] font-bold uppercase overflow-hidden shrink-0">
+                    {user.photoURL ? <img src={user.photoURL} alt="Avatar" className="w-full h-full object-cover" /> : user.displayName?.charAt(0) || 'U'}
+                  </div>
+                  Profile
+                </button>
+                <button
                   onClick={logoutUser}
                   className="px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-widest hover:text-slate-900 dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-500 transition-colors flex items-center gap-2"
                 >
@@ -253,7 +358,9 @@ export default function App() {
           </div>
         )}
         <AnimatePresence mode="wait">
-          {appView === 'library' ? (
+          {appView === 'profile' && user ? (
+             <ProfileView key="profile" user={user} />
+          ) : appView === 'library' ? (
              <LibraryView key="library" user={user as User} onLoadTest={loadTest} />
           ) : appView === 'notes' ? (
              <Suspense fallback={
@@ -419,11 +526,11 @@ export default function App() {
                     </button>
                   )}
                   <button
-                    onClick={() => setIsDashboardView(!isDashboardView)}
+                    onClick={() => isDashboardView ? setIsDashboardView(false) : handleViewAnalytics()}
                     className="w-full sm:w-auto bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-400 px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-wider hover:bg-indigo-100 dark:hover:bg-indigo-500/20 transition-all flex items-center gap-2 justify-center shadow-sm"
                   >
                     <BarChart2 size={14} />
-                    {isDashboardView ? 'Resume Quiz View' : 'View Analytics'}
+                    {isDashboardView ? 'Review Mistakes' : 'View Analytics'}
                   </button>
                   <button
                     onClick={exportJSON}
@@ -436,7 +543,7 @@ export default function App() {
               </div>
 
               {isDashboardView ? (
-                <DashboardView results={results} attempts={attempts} />
+                <AnalyticsDashboard results={results} attempts={attempts} timeSpentSeconds={timeSpent} testHistory={testHistory} onReviewMiskakes={() => setIsDashboardView(false)} />
               ) : (
                 <div className="grid grid-cols-1 gap-6">
                   {results.map((q, idx) => (
@@ -1234,74 +1341,3 @@ const QuestionCard = React.memo<{
   );
 });
 
-function DashboardView({ results, attempts }: { results: ExtractedQuestion[], attempts: Record<number, { selected: string, isCorrect: boolean }> }) {
-  const totalQuestions = results.length;
-  const totalAttempted = Object.keys(attempts).length;
-  const correctAnswers = Object.values(attempts).filter(a => a.isCorrect).length;
-  const wrongAnswers = totalAttempted - correctAnswers;
-  const accuracy = totalAttempted > 0 ? ((correctAnswers / totalAttempted) * 100).toFixed(1) : '0.0';
-  const scorePercentage = totalQuestions > 0 ? ((correctAnswers / totalQuestions) * 100).toFixed(1) : '0.0';
-
-  return (
-    <motion.div
-       initial={{ opacity: 0, y: 10 }}
-       animate={{ opacity: 1, y: 0 }}
-       className="space-y-6"
-    >
-       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <div className="bg-white dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 p-4 rounded-xl flex flex-col md:flex-row items-start md:items-center gap-4 shadow-sm">
-             <div className="w-10 h-10 bg-cyan-50 dark:bg-cyan-500/10 border border-cyan-100 dark:border-cyan-500/20 rounded flex items-center justify-center text-cyan-600 dark:text-cyan-400 shrink-0"><BookOpenCheck size={20}/></div>
-             <div>
-                <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-1 shadow-sm">Total Qs</div>
-                <div className="text-2xl font-mono font-bold text-slate-900 dark:text-white leading-none">{totalQuestions}</div>
-             </div>
-          </div>
-          <div className="bg-white dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 p-4 rounded-xl flex flex-col md:flex-row items-start md:items-center gap-4 shadow-sm">
-             <div className="w-10 h-10 bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-100 dark:border-indigo-500/20 rounded-lg flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0"><Target size={20}/></div>
-             <div>
-                <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-1 shadow-sm">Attempted</div>
-                <div className="text-2xl font-mono font-bold text-slate-900 dark:text-white leading-none">{totalAttempted}</div>
-             </div>
-          </div>
-          <div className="bg-white dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 p-4 rounded-xl flex flex-col md:flex-row items-start md:items-center gap-4 shadow-sm">
-             <div className="w-10 h-10 bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-100 dark:border-emerald-500/20 rounded flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0"><CheckCircle2 size={20}/></div>
-             <div>
-                <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-1 shadow-sm">Correct</div>
-                <div className="text-2xl font-mono font-bold text-emerald-600 dark:text-emerald-400 leading-none">{correctAnswers}</div>
-             </div>
-          </div>
-          <div className="bg-white dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 p-4 rounded-xl flex flex-col md:flex-row items-start md:items-center gap-4 shadow-sm">
-             <div className="w-10 h-10 bg-rose-50 dark:bg-rose-500/10 border border-rose-100 dark:border-rose-500/20 rounded flex items-center justify-center text-rose-600 dark:text-rose-400 shrink-0"><X size={20}/></div>
-             <div>
-                <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-widest mb-1 shadow-sm">Incorrect</div>
-                <div className="text-2xl font-mono font-bold text-rose-600 dark:text-rose-400 leading-none">{wrongAnswers}</div>
-             </div>
-          </div>
-       </div>
-
-       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-         <div className="bg-white dark:bg-[#0A0B0E] border border-slate-200 dark:border-slate-800 p-6 rounded-xl relative overflow-hidden shadow-sm">
-            <div className="text-xs font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400 mb-4">Target Accuracy</div>
-            <div className="flex items-end gap-2">
-               <div className="text-5xl font-mono font-bold text-cyan-600 dark:text-cyan-400">{accuracy}%</div>
-               <div className="text-sm font-mono text-slate-500 mb-1">ACCURACY RATE</div>
-            </div>
-            <div className="w-full bg-slate-100 dark:bg-slate-800 h-2 mt-6 rounded-full overflow-hidden">
-               <div className="bg-cyan-500 h-full shadow-[0_0_10px_rgba(6,182,212,0.8)] transition-all duration-1000" style={{ width: `${accuracy}%` }}></div>
-            </div>
-         </div>
-
-         <div className="bg-white dark:bg-[#0A0B0E] border border-slate-200 dark:border-slate-800 p-6 rounded-xl relative overflow-hidden shadow-sm">
-            <div className="text-xs font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400 mb-4">Overall Score</div>
-            <div className="flex items-end gap-2">
-               <div className="text-5xl font-mono font-bold text-emerald-600 dark:text-emerald-400">{scorePercentage}%</div>
-               <div className="text-sm font-mono text-slate-500 mb-1">SCORE YIELD</div>
-            </div>
-            <div className="w-full bg-slate-100 dark:bg-slate-800 h-2 mt-6 rounded-full overflow-hidden">
-               <div className="bg-emerald-500 h-full shadow-[0_0_10px_rgba(52,211,153,0.8)] transition-all duration-1000" style={{ width: `${scorePercentage}%` }}></div>
-            </div>
-         </div>
-       </div>
-    </motion.div>
-  );
-}

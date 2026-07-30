@@ -47,5 +47,15 @@ service cloud.firestore {
                     (incoming().keys().hasAll(['category']) ? incoming().category is string && incoming().category.size() <= 100 : true) &&
                     (incoming().keys().hasAll(['testType']) ? incoming().testType is string && incoming().testType.size() <= 50 : true);
     }
+
+    match /users/{userId} {
+      allow read, create, update: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    match /test_attempts/{attemptId} {
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow read: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isSignedIn() && incoming().userId == request.auth.uid;
+    }
   }
 }

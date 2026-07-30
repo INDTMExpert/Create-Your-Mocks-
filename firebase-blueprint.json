@@ -13,12 +13,60 @@
         "createdAt": { "type": "timestamp" }
       },
       "required": ["userId", "title", "questionsStringified", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Stores user profile and overall analytics",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "targetExam": { "type": "string" },
+        "totalMockTests": { "type": "number" },
+        "totalQuestionsSolved": { "type": "number" },
+        "correctQuestionsTotal": { "type": "number" },
+        "currentStreak": { "type": "number" },
+        "lastActiveDate": { "type": "string" },
+        "achievements": { "type": "array", "items": { "type": "string" } }
+      },
+      "required": ["userId", "name", "totalMockTests", "totalQuestionsSolved", "correctQuestionsTotal", "currentStreak", "lastActiveDate", "achievements"]
+    },
+    "TestAttemptRecord": {
+      "title": "TestAttemptRecord",
+      "description": "Stores an individual attempt of a test",
+      "type": "object",
+      "properties": {
+        "testId": { "type": "string" },
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "category": { "type": "string" },
+        "startTime": { "type": "number" },
+        "endTime": { "type": "number" },
+        "totalTimeSeconds": { "type": "number" },
+        "totalQuestions": { "type": "number" },
+        "correctCount": { "type": "number" },
+        "incorrectCount": { "type": "number" },
+        "skippedCount": { "type": "number" },
+        "scorePercentage": { "type": "number" },
+        "subjectScores": { "type": "object" },
+        "topicScores": { "type": "object" },
+        "createdAt": { "type": "timestamp" }
+      },
+      "required": ["testId", "userId", "title", "category", "startTime", "endTime", "totalTimeSeconds", "totalQuestions", "correctCount", "incorrectCount", "skippedCount", "scorePercentage", "createdAt"]
     }
   },
   "firestore": {
     "/tests/{testId}": {
       "schema": { "$ref": "#/entities/Test" },
       "description": "Stores the user's generated tests."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Stores the user's profile and analytics."
+    },
+    "/test_attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/TestAttemptRecord" },
+      "description": "Stores the user's past attempts at tests."
     }
   }
 }

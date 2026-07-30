@@ -1,0 +1,24 @@
+{
+  "entities": {
+    "Test": {
+      "title": "Test",
+      "description": "A generated test from user documents",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "category": { "type": "string" },
+        "testType": { "type": "string" },
+        "questionsStringified": { "type": "string" },
+        "createdAt": { "type": "timestamp" }
+      },
+      "required": ["userId", "title", "questionsStringified", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/tests/{testId}": {
+      "schema": { "$ref": "#/entities/Test" },
+      "description": "Stores the user's generated tests."
+    }
+  }
+}

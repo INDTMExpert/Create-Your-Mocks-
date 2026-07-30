@@ -1,0 +1,8 @@
+{
+  "name": "Create Your Mock",
+  "description": "Extract, analyze, and organize questions from PDFs and images using Gemini as a structured JSON question bank.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,51 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Primitives
+    function isSignedIn() { 
+      return request.auth != null && request.auth.token.email_verified == true; 
+    }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isValidId(id) { 
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); 
+    }
+    
+    // Validation Blueprints
+    function isValidTest(data) {
+      return data.keys().hasAll(['userId', 'title', 'questionsStringified', 'createdAt']) &&
+             data.keys().size() == (4 + (data.keys().hasAll(['category']) ? 1 : 0) + (data.keys().hasAll(['testType']) ? 1 : 0)) &&
+             data.userId == request.auth.uid &&
+             data.title is string && data.title.size() <= 200 &&
+             (data.keys().hasAll(['category']) ? data.category is string && data.category.size() <= 100 : true) &&
+             (data.keys().hasAll(['testType']) ? data.testType is string && data.testType.size() <= 50 : true) &&
+             data.questionsStringified is string && data.questionsStringified.size() <= 1000000 &&
+             data.createdAt == request.time;
+    }
+
+    match /tests/{testId} {
+      // Allow read if user is the owner
+      allow get: if isSignedIn() && isValidId(testId) && existing().userId == request.auth.uid;
+      // Allow list if evaluating resource.data.userId
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      
+      // Allow create
+      allow create: if isSignedIn() && isValidId(testId) && isValidTest(incoming());
+      
+      // Allow delete
+      allow delete: if isSignedIn() && isValidId(testId) && existing().userId == request.auth.uid;
+      
+      // Allow update
+      allow update: if isSignedIn() && isValidId(testId) && existing().userId == request.auth.uid &&
+                    incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'testType']) &&
+                    (incoming().keys().hasAll(['title']) ? incoming().title is string && incoming().title.size() <= 200 : true) &&
+                    (incoming().keys().hasAll(['category']) ? incoming().category is string && incoming().category.size() <= 100 : true) &&
+                    (incoming().keys().hasAll(['testType']) ? incoming().testType is string && incoming().testType.size() <= 50 : true);
+    }
+  }
+}

@@ -1,11 +1,13 @@
 import React, { useState, useRef } from 'react';
-import { FileUp, BookOpenCheck, Loader2, AlertTriangle, FileText, Image as ImageIcon, X, CheckCircle2, ChevronDown, Save, BrainCircuit, Download } from 'lucide-react';
+import { FileUp, BookOpenCheck, Loader2, AlertTriangle, FileText, Image as ImageIcon, X, CheckCircle2, ChevronDown, ChevronLeft, Save, BrainCircuit, Download } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ExtractedQuestion } from '../types';
 import { processNotesForMCQ } from '../geminiNotes';
 import { cn } from '../lib/utils';
-import { auth, saveTest } from '../firebase';
+import { auth, saveTest, saveTestAttempt } from '../firebase';
 import { isOptionCorrect } from '../App';
+import { ExamInterface } from './ExamInterface';
+import { AnalyticsDashboard } from './AnalyticsDashboard';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
@@ -22,7 +24,75 @@ export function NotesToMcqGenerator() {
   const [currentTestTitle, setCurrentTestTitle] = useState('Generated Note Quiz');
   const [currentTestId, setCurrentTestId] = useState<string | null>(null);
 
+  const [attempts, setAttempts] = useState<Record<number, { selected: string; isCorrect: boolean }>>({});
+  const [isExamSubmitted, setIsExamSubmitted] = useState<boolean>(false);
+  const [isDashboardView, setIsDashboardView] = useState<boolean>(false);
+  const [timeSpent, setTimeSpent] = useState<number>(0);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleAnswer = (index: number, optionKey: string, isCorrect: boolean) => {
+    setAttempts(prev => ({
+      ...prev,
+      [index]: { selected: optionKey, isCorrect }
+    }));
+  };
+
+  const handleClearAnswer = (index: number) => {
+    setAttempts(prev => {
+      const next = { ...prev };
+      delete next[index];
+      return next;
+    });
+  };
+
+  const handleSubmitExam = async (spentSeconds: number) => {
+    setIsExamSubmitted(true);
+    setTimeSpent(spentSeconds);
+    const user = auth.currentUser;
+    if (!user || !results) return;
+
+    const correctCount = Object.values(attempts).filter(a => a.isCorrect).length;
+    const incorrectCount = Object.keys(attempts).length - correctCount;
+    const skippedCount = results.length - Object.keys(attempts).length;
+    const scorePercentage = (correctCount / results.length) * 100;
+    
+    const subjectScores: Record<string, { correct: number, total: number }> = {};
+    const topicScores: Record<string, { correct: number, total: number }> = {};
+    
+    results.forEach((q, idx) => {
+       const sub = q.subject || 'General';
+       const topic = q.topic || sub;
+       if (!subjectScores[sub]) subjectScores[sub] = { correct: 0, total: 0 };
+       if (!topicScores[topic]) topicScores[topic] = { correct: 0, total: 0 };
+       subjectScores[sub].total++;
+       topicScores[topic].total++;
+       if (attempts[idx]?.isCorrect) {
+          subjectScores[sub].correct++;
+          topicScores[topic].correct++;
+       }
+    });
+
+    try {
+      await saveTestAttempt(user.uid, {
+        testId: currentTestId || 'notes_quiz',
+        title: currentTestTitle || 'Generated Note Quiz',
+        category: results[0]?.subject || 'Notes Quiz',
+        startTime: Date.now() - spentSeconds * 1000,
+        endTime: Date.now(),
+        totalTimeSeconds: spentSeconds,
+        totalQuestions: results.length,
+        correctCount,
+        incorrectCount,
+        skippedCount,
+        scorePercentage,
+        subjectScores,
+        topicScores
+      });
+    } catch (err) {
+      console.error("Failed to save notes attempt", err);
+    }
+  };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
@@ -73,13 +143,64 @@ export function NotesToMcqGenerator() {
     }
   };
 
+  const NOTES_TEST_STORAGE_KEY = 'cym_notes_test_session';
+
+  // Restore active notes quiz session on load
+  React.useEffect(() => {
+    try {
+      const saved = localStorage.getItem(NOTES_TEST_STORAGE_KEY);
+      if (saved) {
+        const data = JSON.parse(saved);
+        if (Array.isArray(data.results) && data.results.length > 0) {
+          setResults(data.results);
+          if (data.currentTestTitle) setCurrentTestTitle(data.currentTestTitle);
+          if (data.currentTestId) setCurrentTestId(data.currentTestId);
+          if (data.attempts) setAttempts(data.attempts);
+          if (typeof data.isExamSubmitted === 'boolean') setIsExamSubmitted(data.isExamSubmitted);
+          if (typeof data.isDashboardView === 'boolean') setIsDashboardView(data.isDashboardView);
+          if (typeof data.timeSpent === 'number') setTimeSpent(data.timeSpent);
+        }
+      }
+    } catch (e) {
+      console.warn("Failed to restore notes test session", e);
+    }
+  }, []);
+
+  // Save notes quiz session on updates
+  React.useEffect(() => {
+    try {
+      if (results && results.length > 0) {
+        localStorage.setItem(NOTES_TEST_STORAGE_KEY, JSON.stringify({
+          results,
+          currentTestTitle,
+          currentTestId,
+          attempts,
+          isExamSubmitted,
+          isDashboardView,
+          timeSpent
+        }));
+      } else {
+        localStorage.removeItem(NOTES_TEST_STORAGE_KEY);
+      }
+    } catch (e) {
+      console.warn("Failed to persist notes test session", e);
+    }
+  }, [results, currentTestTitle, currentTestId, attempts, isExamSubmitted, isDashboardView, timeSpent]);
+
   const resetAll = () => {
+    try {
+      localStorage.removeItem(NOTES_TEST_STORAGE_KEY);
+    } catch {}
     setFiles([]);
     setResults(null);
     setError(null);
     setSaveSuccess(false);
     setCurrentTestTitle('Generated Note Quiz');
     setCurrentTestId(null);
+    setAttempts({});
+    setIsExamSubmitted(false);
+    setIsDashboardView(false);
+    setTimeSpent(0);
   };
 
   const handleSaveTest = async () => {
@@ -263,61 +384,51 @@ export function NotesToMcqGenerator() {
         <motion.div
            initial={{ opacity: 0 }}
            animate={{ opacity: 1 }}
-           className="max-w-4xl mx-auto w-full"
+           className="w-full"
         >
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 mb-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm">
-            <div className="flex items-center gap-3">
-              <button
-                onClick={resetAll}
-                className="p-2 border border-slate-200 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500 hover:text-slate-900 dark:hover:text-white text-slate-500 dark:text-slate-400 rounded-lg transition-colors bg-slate-50 dark:bg-slate-800/50"
-                title="Start Over"
-              >
-                <X size={16} />
-              </button>
-              <div className="w-8 h-8 bg-emerald-50 dark:bg-emerald-500/10 rounded-lg flex items-center justify-center border border-emerald-200 dark:border-emerald-500/20 shrink-0">
-                <CheckCircle2 size={16} className="text-emerald-600 dark:text-emerald-400" />
+          {isDashboardView ? (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm">
+                <button
+                  onClick={() => setIsDashboardView(false)}
+                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold uppercase tracking-wider text-xs rounded-lg transition-colors flex items-center gap-2"
+                >
+                  <ChevronLeft size={16} />
+                  Back to Exam / Question Review
+                </button>
+                <span className="text-xs font-mono font-bold text-slate-500 uppercase">
+                  {currentTestTitle || 'Generated Note Quiz'}
+                </span>
               </div>
-              <div>
-                <input 
-                   type="text"
-                   value={currentTestTitle}
-                   onChange={(e) => setCurrentTestTitle(e.target.value)}
-                   className="bg-transparent text-sm font-bold tracking-widest text-slate-900 dark:text-white uppercase border-b border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-indigo-500 focus:outline-none w-full max-w-[200px] truncate"
-                />
-                <p className="text-[10px] text-slate-500 font-mono mt-0.5">GENERATED: {results.length} QUESTIONS</p>
-              </div>
-            </div>
-            
-            <div className="flex items-center gap-2 w-full sm:w-auto">
-              <button
-                onClick={handleSaveTest}
-                disabled={isSaving || !!currentTestId || saveSuccess}
-                className={cn(
-                  "flex-1 sm:flex-initial px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all flex items-center gap-2 justify-center border",
-                  (currentTestId || saveSuccess) 
-                    ? "bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-400 opacity-70 cursor-not-allowed" 
-                    : isSaving ? "bg-indigo-50 dark:bg-indigo-500/10 border-indigo-200 dark:border-indigo-500/20 text-indigo-600 dark:text-indigo-400 opacity-50" 
-                    : "bg-indigo-50 dark:bg-indigo-500/10 border-indigo-200 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 shadow-sm"
-                )}
-              >
-                {(currentTestId || saveSuccess) ? <CheckCircle2 size={14} /> : isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
-                {(currentTestId || saveSuccess) ? 'Saved' : isSaving ? 'Saving...' : 'Save Mock Test'}
-              </button>
-              <button
-                onClick={exportJSON}
-                className="flex-1 sm:flex-initial bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-wider hover:bg-slate-50 dark:hover:bg-slate-700 transition-all flex items-center gap-2 justify-center shadow-sm"
-              >
-                <Download size={14} />
-                Export JSON
-              </button>
-            </div>
-          </div>
 
-          <div className="space-y-6">
-            {results.map((q, idx) => (
-              <GeneratedQuestionCard key={idx} question={q} index={idx} />
-            ))}
-          </div>
+              <AnalyticsDashboard
+                results={results}
+                attempts={attempts}
+                timeSpentSeconds={timeSpent}
+                onReviewMistakes={() => setIsDashboardView(false)}
+                onReviewMiskakes={() => setIsDashboardView(false)}
+              />
+            </div>
+          ) : (
+            <ExamInterface
+              questions={results}
+              testTitle={currentTestTitle || 'Generated Note Quiz'}
+              testId={currentTestId}
+              onUpdateTitle={setCurrentTestTitle}
+              attempts={attempts}
+              onAnswer={handleAnswer}
+              onClearAnswer={handleClearAnswer}
+              onSubmitTest={handleSubmitExam}
+              isSubmitted={isExamSubmitted}
+              onViewAnalytics={() => setIsDashboardView(true)}
+              onSaveToLibrary={handleSaveTest}
+              isSaving={isSaving}
+              isSaved={!!currentTestId || saveSuccess}
+              onExportJSON={exportJSON}
+              onReset={resetAll}
+              userLoggedIn={!!auth.currentUser}
+            />
+          )}
         </motion.div>
       )}
     </div>

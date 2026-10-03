@@ -100,8 +100,8 @@ export function ProfileView({ user }: { user: User }) {
       <div>
         <h3 className="text-sm font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400 mb-4 ml-2">Recent Mocks</h3>
         <div className="space-y-3">
-           {attempts.slice(0, 5).map(att => (
-             <div key={att.testId + att.startTime} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+           {attempts.slice(0, 5).map((att, idx) => (
+             <div key={att.id || `${att.testId}-${att.startTime}-${idx}`} className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
                <div>
                   <h4 className="font-bold text-slate-900 dark:text-white">{att.title}</h4>
                   <div className="flex items-center gap-2 mt-1 text-[10px] uppercase font-bold tracking-widest text-slate-500">

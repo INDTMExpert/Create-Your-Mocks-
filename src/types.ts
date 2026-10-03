@@ -27,6 +27,7 @@ export interface ExtractedQuestion {
 }
 
 export interface TestAttemptRecord {
+  id?: string;
   testId: string;
   userId: string;
   title: string;

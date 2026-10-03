@@ -1,5 +1,5 @@
 import React, { useState, useRef, ChangeEvent, useEffect, Suspense, lazy } from 'react';
-import { FileUp, BookOpenCheck, Settings, Search, CheckCircle2, AlertTriangle, FileText, Download, X, SearchCheck, ChevronDown, Check, Loader2, Image as ImageIcon, BarChart2, Target, LogIn, LogOut, Save, Library, Trash2, Edit2, Play, BrainCircuit, Folder, FolderOpen, MoreHorizontal, MoveRight, CheckSquare } from 'lucide-react';
+import { FileUp, BookOpenCheck, Settings, Search, CheckCircle2, AlertTriangle, FileText, Download, X, SearchCheck, ChevronDown, ChevronLeft, Check, Loader2, Image as ImageIcon, BarChart2, Target, LogIn, LogOut, Save, Library, Trash2, Edit2, Play, BrainCircuit, Folder, FolderOpen, MoreHorizontal, MoveRight, CheckSquare } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { processDocument } from './gemini';
 import { ExtractedQuestion, TestAttemptRecord } from './types';
@@ -14,6 +14,9 @@ const NotesToMcqGenerator = lazy(() => import('./components/NotesToMcqGenerator'
 
 import { ProfileView } from './components/ProfileView';
 import { AnalyticsDashboard } from './components/AnalyticsDashboard';
+import { ExamInterface } from './components/ExamInterface';
+import { isOptionCorrect } from './lib/examUtils';
+export { isOptionCorrect };
 import { saveTestAttempt } from './firebase';
 
 import { getTestAttempts } from './firebase';
@@ -29,6 +32,8 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [attempts, setAttempts] = useState<Record<number, { selected: string, isCorrect: boolean }>>({});
   const [isDashboardView, setIsDashboardView] = useState<boolean>(false);
+  const [isExamSubmitted, setIsExamSubmitted] = useState<boolean>(false);
+  const [reviewFilterMode, setReviewFilterMode] = useState<'all' | 'mistakes' | 'correct' | 'skipped'>('all');
   const [hasAutoTransitioned, setHasAutoTransitioned] = useState<boolean>(false);
   
   const [startTime, setStartTime] = useState<number | null>(null);
@@ -129,6 +134,8 @@ export default function App() {
       setFiles([]); // No files associated anymore
       setAttempts({});
       setIsDashboardView(false);
+      setIsExamSubmitted(false);
+      setReviewFilterMode('all');
       setHasAutoTransitioned(false);
       setAppView('create');
       setSaveSuccess(true);
@@ -138,12 +145,65 @@ export default function App() {
     }
   };
 
+  const ACTIVE_TEST_STORAGE_KEY = 'cym_active_test_session';
+
+  // Restore active session on load so in-progress or paused tests never disappear
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(ACTIVE_TEST_STORAGE_KEY);
+      if (saved) {
+        const data = JSON.parse(saved);
+        if (Array.isArray(data.results) && data.results.length > 0) {
+          setResults(data.results);
+          if (data.currentTestTitle) setCurrentTestTitle(data.currentTestTitle);
+          if (data.currentTestId) setCurrentTestId(data.currentTestId);
+          if (data.attempts) setAttempts(data.attempts);
+          if (typeof data.isExamSubmitted === 'boolean') setIsExamSubmitted(data.isExamSubmitted);
+          if (typeof data.isDashboardView === 'boolean') setIsDashboardView(data.isDashboardView);
+          if (typeof data.timeSpent === 'number') setTimeSpent(data.timeSpent);
+          if (data.startTime) setStartTime(data.startTime);
+          if (data.reviewFilterMode) setReviewFilterMode(data.reviewFilterMode);
+        }
+      }
+    } catch (e) {
+      console.warn("Failed to restore test session from storage", e);
+    }
+  }, []);
+
+  // Synchronize changes to localStorage
+  useEffect(() => {
+    try {
+      if (results && results.length > 0) {
+        localStorage.setItem(ACTIVE_TEST_STORAGE_KEY, JSON.stringify({
+          results,
+          currentTestTitle,
+          currentTestId,
+          attempts,
+          isExamSubmitted,
+          isDashboardView,
+          timeSpent,
+          startTime,
+          reviewFilterMode
+        }));
+      } else {
+        localStorage.removeItem(ACTIVE_TEST_STORAGE_KEY);
+      }
+    } catch (e) {
+      console.warn("Failed to persist test session", e);
+    }
+  }, [results, currentTestTitle, currentTestId, attempts, isExamSubmitted, isDashboardView, timeSpent, startTime, reviewFilterMode]);
+
   const resetAll = () => {
+    try {
+      localStorage.removeItem(ACTIVE_TEST_STORAGE_KEY);
+    } catch {}
     setFiles([]);
     setResults(null);
     setError(null);
     setAttempts({});
     setIsDashboardView(false);
+    setIsExamSubmitted(false);
+    setReviewFilterMode('all');
     setHasAutoTransitioned(false);
     setSaveSuccess(false);
     setCurrentTestTitle('');
@@ -159,39 +219,33 @@ export default function App() {
     }));
   }, []);
 
+  const handleClearAnswer = React.useCallback((index: number) => {
+    setAttempts(prev => {
+      const next = { ...prev };
+      delete next[index];
+      return next;
+    });
+  }, []);
+
+  const handleSubmitExam = React.useCallback((spentSeconds: number) => {
+    setIsExamSubmitted(true);
+    setTimeSpent(spentSeconds);
+    if (user && results) {
+      saveCurrentAttempt(spentSeconds, attempts);
+    }
+  }, [user, results, attempts, currentTestId, currentTestTitle, startTime]);
+
   useEffect(() => {
     if (results && results.length > 0 && !isDashboardView && startTime === null) {
       setStartTime(Date.now());
     }
   }, [results, isDashboardView, startTime]);
-
-  useEffect(() => {
-    if (results && results.length > 0 && Object.keys(attempts).length === results.length && !isDashboardView && !hasAutoTransitioned) {
-      const timer = setTimeout(() => {
-        setIsDashboardView(true);
-        setHasAutoTransitioned(true);
-        
-        let finalTimeSpent = 0;
-        if (startTime) {
-          finalTimeSpent = Math.floor((Date.now() - startTime) / 1000);
-          setTimeSpent(finalTimeSpent);
-        }
-        
-        // Save Attempt to Firestore
-        if (user && currentTestId) {
-          saveCurrentAttempt(finalTimeSpent);
-        }
-
-      }, 800); // 800ms gives just enough time to see the check/X before sliding to stats
-      return () => clearTimeout(timer);
-    }
-  }, [attempts, results, isDashboardView, hasAutoTransitioned, startTime, user, currentTestId]);
   
-  const saveCurrentAttempt = async (spentSeconds: number) => {
+  const saveCurrentAttempt = async (spentSeconds: number, currentAttempts: Record<number, { selected: string, isCorrect: boolean }> = attempts) => {
     if (!user || !results) return;
-    const correctCount = Object.values(attempts).filter(a => a.isCorrect).length;
-    const incorrectCount = Object.keys(attempts).length - correctCount;
-    const skippedCount = results.length - Object.keys(attempts).length;
+    const correctCount = Object.values(currentAttempts).filter(a => a.isCorrect).length;
+    const incorrectCount = Object.keys(currentAttempts).length - correctCount;
+    const skippedCount = results.length - Object.keys(currentAttempts).length;
     const scorePercentage = (correctCount / results.length) * 100;
     
     const subjectScores: Record<string, { correct: number, total: number }> = {};
@@ -204,7 +258,7 @@ export default function App() {
        if (!topicScores[topic]) topicScores[topic] = { correct: 0, total: 0 };
        subjectScores[sub].total++;
        topicScores[topic].total++;
-       if (attempts[idx]?.isCorrect) {
+       if (currentAttempts[idx]?.isCorrect) {
           subjectScores[sub].correct++;
           topicScores[topic].correct++;
        }
@@ -264,7 +318,7 @@ export default function App() {
   return (
     <div className="min-h-[100dvh] bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-200 font-sans flex flex-col transition-colors duration-300">
       <header className="bg-white/80 dark:bg-slate-950/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 sticky top-0 z-40 w-full shrink-0">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+        <div className={cn("mx-auto h-16 flex items-center justify-between transition-all", results ? "w-full px-4 sm:px-6 lg:px-8" : "max-w-7xl px-4 sm:px-6 lg:px-8")}>
           <div className="flex items-center gap-3 cursor-pointer" onClick={() => setAppView('create')}>
             <div className="w-10 h-10 bg-cyan-500/20 rounded-lg flex items-center justify-center border border-cyan-500/50 shadow-[0_0_15px_rgba(6,182,212,0.3)]">
               <BookOpenCheck size={20} className="text-cyan-400" />
@@ -349,7 +403,12 @@ export default function App() {
         </div>
       </header>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 md:py-12 pb-24 sm:pb-12">
+      <main className={cn(
+        "flex-1 w-full mx-auto transition-all",
+        results
+          ? "max-w-none px-2 sm:px-4 lg:px-6 py-2 sm:py-4 pb-20 sm:pb-8"
+          : "max-w-7xl px-4 sm:px-6 lg:px-8 py-8 md:py-12 pb-24 sm:pb-12"
+      )}>
         {error && (
           <div className="mb-6 flex items-start gap-3 bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 p-4 rounded-lg border border-red-200 dark:border-red-900/50 text-xs font-mono relative z-10">
             <AlertTriangle size={16} className="shrink-0 mt-0.5" />
@@ -489,69 +548,59 @@ export default function App() {
               animate={{ opacity: 1 }}
               className="flex flex-col gap-6"
             >
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 mb-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm">
-                <div className="flex items-center gap-3">
-                  <button
-                    onClick={resetAll}
-                    className="p-2 border border-slate-200 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500 hover:text-slate-900 dark:hover:text-white text-slate-500 dark:text-slate-400 rounded-lg transition-colors mr-2 hidden sm:flex bg-slate-50 dark:bg-slate-800/50"
-                    title="Start Over"
-                  >
-                    <X size={16} />
-                  </button>
-                  <div className="w-8 h-8 bg-emerald-50 dark:bg-emerald-500/10 rounded-lg flex items-center justify-center border border-emerald-200 dark:border-emerald-500/20 shrink-0">
-                    <CheckCircle2 size={16} className="text-emerald-600 dark:text-emerald-400" />
-                  </div>
-                  <div>
-                    <input 
-                       value={currentTestTitle}
-                       onChange={(e) => setCurrentTestTitle(e.target.value)}
-                       className="bg-transparent text-sm font-bold tracking-widest text-slate-900 dark:text-white uppercase border-b border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-cyan-500 focus:outline-none w-full max-w-[200px] truncate"
-                    />
-                    <p className="text-[10px] text-slate-500 font-mono mt-0.5">YIELD: {results.length} QUESTIONS</p>
-                  </div>
-                </div>
-                <div className="flex flex-col sm:flex-row flex-wrap items-center gap-2 w-full sm:w-auto">
-                  {user && (
-                    <button
-                      onClick={handleSaveTest}
-                      disabled={isSaving || !!currentTestId || saveSuccess}
-                      className={cn(
-                        "w-full sm:w-auto px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all flex items-center gap-2 justify-center border",
-                        (currentTestId || saveSuccess) 
-                          ? "bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-400 opacity-70 cursor-not-allowed" 
-                          : isSaving ? "bg-cyan-50 dark:bg-cyan-500/10 border-cyan-200 dark:border-cyan-500/20 text-cyan-600 dark:text-cyan-400 opacity-50" 
-                          : "bg-cyan-50 dark:bg-cyan-500/10 border-cyan-200 dark:border-cyan-500/30 text-cyan-700 dark:text-cyan-400 hover:bg-cyan-100 dark:hover:bg-cyan-500/20 shadow-sm"
-                      )}
-                    >
-                      {(currentTestId || saveSuccess) ? <Check size={14} /> : isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
-                      {(currentTestId || saveSuccess) ? 'Already Saved' : isSaving ? 'Saving...' : 'Save to Library'}
-                    </button>
-                  )}
-                  <button
-                    onClick={() => isDashboardView ? setIsDashboardView(false) : handleViewAnalytics()}
-                    className="w-full sm:w-auto bg-indigo-50 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-400 px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-wider hover:bg-indigo-100 dark:hover:bg-indigo-500/20 transition-all flex items-center gap-2 justify-center shadow-sm"
-                  >
-                    <BarChart2 size={14} />
-                    {isDashboardView ? 'Review Mistakes' : 'View Analytics'}
-                  </button>
-                  <button
-                    onClick={exportJSON}
-                    className="w-full sm:w-auto bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-wider hover:bg-slate-50 dark:hover:bg-slate-700 transition-all flex items-center gap-2 justify-center shadow-sm"
-                  >
-                    <Download size={14} />
-                    Export JSON
-                  </button>
-                </div>
-              </div>
-
               {isDashboardView ? (
-                <AnalyticsDashboard results={results} attempts={attempts} timeSpentSeconds={timeSpent} testHistory={testHistory} onReviewMiskakes={() => setIsDashboardView(false)} />
-              ) : (
-                <div className="grid grid-cols-1 gap-6">
-                  {results.map((q, idx) => (
-                    <QuestionCard key={idx} question={q} index={idx} attempt={attempts[idx]} onAnswer={handleAnswer} />
-                  ))}
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm">
+                    <button
+                      onClick={() => {
+                        setReviewFilterMode('all');
+                        setIsDashboardView(false);
+                      }}
+                      className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold uppercase tracking-wider text-xs rounded-lg transition-colors flex items-center gap-2"
+                    >
+                      <ChevronLeft size={16} />
+                      Back to Exam / Question Review
+                    </button>
+                    <span className="text-xs font-mono font-bold text-slate-500 uppercase">
+                      {currentTestTitle || 'Mock Examination'}
+                    </span>
+                  </div>
+
+                  <AnalyticsDashboard
+                    results={results}
+                    attempts={attempts}
+                    timeSpentSeconds={timeSpent}
+                    testHistory={testHistory}
+                    onReviewMiskakes={() => {
+                      setReviewFilterMode('mistakes');
+                      setIsDashboardView(false);
+                    }}
+                    onReviewMistakes={() => {
+                      setReviewFilterMode('mistakes');
+                      setIsDashboardView(false);
+                    }}
+                  />
                 </div>
+              ) : (
+                <ExamInterface
+                  questions={results}
+                  testTitle={currentTestTitle || 'Competitive Mock Test'}
+                  testId={currentTestId}
+                  onUpdateTitle={setCurrentTestTitle}
+                  attempts={attempts}
+                  onAnswer={handleAnswer}
+                  onClearAnswer={handleClearAnswer}
+                  onSubmitTest={handleSubmitExam}
+                  isSubmitted={isExamSubmitted}
+                  initialReviewFilter={reviewFilterMode}
+                  onViewAnalytics={() => setIsDashboardView(true)}
+                  onSaveToLibrary={user ? handleSaveTest : undefined}
+                  isSaving={isSaving}
+                  isSaved={!!currentTestId || saveSuccess}
+                  onExportJSON={exportJSON}
+                  onReset={resetAll}
+                  userLoggedIn={!!user}
+                />
               )}
             </motion.div>
           )}
@@ -1167,46 +1216,6 @@ const LibraryView: React.FC<{ user: User, onLoadTest: (test: SavedTest) => void 
     </motion.div>
   );
 }
-
-export const isOptionCorrect = (key: string, value: string, correctAnswer: string | undefined | null): boolean => {
-  if (!correctAnswer) return false;
-  const normalize = (text: string) => String(text).trim().toLowerCase().replace(/\s+/g, ' ');
-
-  const ca = normalize(correctAnswer);
-  const k = normalize(key);
-  const val = normalize(value);
-
-  // Direct exact matches
-  if (ca === k || ca === val) return true;
-
-  // Key pattern matching (e.g. "A", "(A)", "A)", "A.", "A:", "Option A", "Option (A)")
-  const keyPattern = new RegExp(`^(option\\s*)?(\\(${k}\\)|${k}(?=[\\s).:,-]|$))`, 'i');
-  if (keyPattern.test(ca)) {
-    return true;
-  }
-
-  // Remove option prefix from both
-  const cleanText = (text: string) =>
-    text.replace(
-      /^(\([a-z]\)|[a-z][.):,-]|option\s+(\([a-z]\)|[a-z]))\s*/i,
-      ''
-    ).trim();
-
-  const cleanCa = normalize(cleanText(correctAnswer));
-  const cleanVal = normalize(cleanText(value));
-
-  // Compare cleaned values
-  if (cleanCa === val || cleanCa === cleanVal) {
-    return true;
-  }
-
-  // Substring match for substantial option texts
-  if (cleanVal.length > 8 && (cleanCa.includes(cleanVal) || cleanVal.includes(cleanCa))) {
-    return true;
-  }
-
-  return false;
-};
 
 const QuestionCard = React.memo<{
   question: ExtractedQuestion;

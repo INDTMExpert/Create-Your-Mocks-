@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, signInWithPopup, GoogleAuthProvider, signOut } from 'firebase/auth';
-import { getFirestore, serverTimestamp, collection, addDoc, getDocs, query, where, orderBy, doc, getDocFromServer, deleteDoc, updateDoc } from 'firebase/firestore';
+import { getFirestore, serverTimestamp, collection, addDoc, getDocs, query, where, orderBy, doc, getDoc, deleteDoc, updateDoc } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 import { ExtractedQuestion } from './types';
 
@@ -222,7 +222,7 @@ export async function getUserProfile(userId: string, name: string): Promise<User
   const pathForGet = `users/${userId}`;
   try {
     const docRef = doc(db, 'users', userId);
-    const docSnap = await getDocFromServer(docRef);
+    const docSnap = await getDoc(docRef);
     
     const today = new Date().toISOString().split('T')[0];
     
@@ -266,7 +266,7 @@ export async function getUserProfile(userId: string, name: string): Promise<User
 export async function updateUserStats(userId: string, questionsSolved: number, correctQuestions: number) {
   try {
     const docRef = doc(db, 'users', userId);
-    const docSnap = await getDocFromServer(docRef);
+    const docSnap = await getDoc(docRef);
     if (!docSnap.exists()) return;
     
     const data = docSnap.data() as UserProfile;

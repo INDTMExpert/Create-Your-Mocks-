@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { processDocument } from './gemini';
 import { ExtractedQuestion, TestAttemptRecord } from './types';
 import { cn } from './lib/utils';
+import { sanitizeQuestionsEnglishOnly } from './lib/languageSanitizer';
 import { auth, signInWithGoogle, logoutUser, saveTest, getSavedTests, deleteTest, updateTestTitleAndCategory, updateTestType, updateMultipleTestTypes, SavedTest } from './firebase';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import Markdown from 'react-markdown';
@@ -121,7 +122,8 @@ export default function App() {
   const loadTest = (test: SavedTest) => {
     try {
       const decodedQuestions = test.questions || JSON.parse(test.questionsStringified);
-      setResults(decodedQuestions);
+      const englishQuestions = sanitizeQuestionsEnglishOnly(decodedQuestions);
+      setResults(englishQuestions);
       setCurrentTestTitle(test.title);
       setCurrentTestId(test.id);
       setFiles([]); // No files associated anymore
@@ -347,7 +349,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 md:py-12">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 md:py-12 pb-24 sm:pb-12">
         {error && (
           <div className="mb-6 flex items-start gap-3 bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 p-4 rounded-lg border border-red-200 dark:border-red-900/50 text-xs font-mono relative z-10">
             <AlertTriangle size={16} className="shrink-0 mt-0.5" />
@@ -555,6 +557,70 @@ export default function App() {
           )}
         </AnimatePresence>
       </main>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav className="sm:hidden fixed bottom-0 left-0 right-0 z-50 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 py-1.5 px-3 flex items-center justify-around shadow-lg">
+        <button
+          onClick={() => setAppView('create')}
+          className={cn(
+            "flex flex-col items-center gap-1 py-1 px-3 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-colors",
+            appView === 'create' ? "text-cyan-600 dark:text-cyan-400 font-extrabold" : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
+          )}
+        >
+          <FileUp size={18} />
+          <span>Scanner</span>
+        </button>
+        <button
+          onClick={() => setAppView('notes')}
+          className={cn(
+            "flex flex-col items-center gap-1 py-1 px-3 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-colors",
+            appView === 'notes' ? "text-indigo-600 dark:text-indigo-400 font-extrabold" : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
+          )}
+        >
+          <BrainCircuit size={18} />
+          <span>Notes AI</span>
+        </button>
+        {user ? (
+          <>
+            <button
+              onClick={() => setAppView('library')}
+              className={cn(
+                "flex flex-col items-center gap-1 py-1 px-3 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-colors",
+                appView === 'library' ? "text-cyan-600 dark:text-cyan-400 font-extrabold" : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
+              )}
+            >
+              <Library size={18} />
+              <span>Library</span>
+            </button>
+            <button
+              onClick={() => setAppView('profile')}
+              className={cn(
+                "flex flex-col items-center gap-1 py-1 px-3 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-colors",
+                appView === 'profile' ? "text-amber-600 dark:text-amber-400 font-extrabold" : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
+              )}
+            >
+              <div className="w-4 h-4 bg-cyan-100 dark:bg-cyan-900/30 rounded-full flex items-center justify-center text-cyan-600 dark:text-cyan-400 text-[8px] font-bold uppercase overflow-hidden shrink-0">
+                {user.photoURL ? <img src={user.photoURL} alt="Avatar" className="w-full h-full object-cover" /> : user.displayName?.charAt(0) || 'U'}
+              </div>
+              <span>Profile</span>
+            </button>
+          </>
+        ) : (
+          <button
+            onClick={async () => {
+              try {
+                await signInWithGoogle();
+              } catch (err: any) {
+                setError(err.message || 'Login failed');
+              }
+            }}
+            className="flex flex-col items-center gap-1 py-1 px-3 rounded-lg text-[10px] font-bold uppercase tracking-wider text-cyan-600 dark:text-cyan-400"
+          >
+            <LogIn size={18} />
+            <span>Sign In</span>
+          </button>
+        )}
+      </nav>
     </div>
   );
 }
@@ -1104,43 +1170,38 @@ const LibraryView: React.FC<{ user: User, onLoadTest: (test: SavedTest) => void 
 
 export const isOptionCorrect = (key: string, value: string, correctAnswer: string | undefined | null): boolean => {
   if (!correctAnswer) return false;
-  const normalize = (text: string) => String(text).trim().toLowerCase();
+  const normalize = (text: string) => String(text).trim().toLowerCase().replace(/\s+/g, ' ');
 
   const ca = normalize(correctAnswer);
   const k = normalize(key);
   const val = normalize(value);
 
-  // Direct matches
+  // Direct exact matches
   if (ca === k || ca === val) return true;
 
-  // Matches like:
-  // (A) Answer
-  // A) Answer
-  // A. Answer
-  // Option A
-  const optionPatterns = [
-    `(${k})`,
-    `${k})`,
-    `${k}.`,
-    `option ${k}`,
-  ];
-
-  if (optionPatterns.some(pattern => ca.startsWith(pattern))) {
+  // Key pattern matching (e.g. "A", "(A)", "A)", "A.", "A:", "Option A", "Option (A)")
+  const keyPattern = new RegExp(`^(option\\s*)?(\\(${k}\\)|${k}(?=[\\s).:,-]|$))`, 'i');
+  if (keyPattern.test(ca)) {
     return true;
   }
 
-  // Remove option prefixes
+  // Remove option prefix from both
   const cleanText = (text: string) =>
     text.replace(
-      /^(\([a-z]\)|[a-z][.)]|option\s+[a-z])\s*/i,
+      /^(\([a-z]\)|[a-z][.):,-]|option\s+(\([a-z]\)|[a-z]))\s*/i,
       ''
     ).trim();
 
-  const cleanCa = normalize(cleanText(String(correctAnswer)));
-  const cleanVal = normalize(cleanText(String(value)));
+  const cleanCa = normalize(cleanText(correctAnswer));
+  const cleanVal = normalize(cleanText(value));
 
   // Compare cleaned values
   if (cleanCa === val || cleanCa === cleanVal) {
+    return true;
+  }
+
+  // Substring match for substantial option texts
+  if (cleanVal.length > 8 && (cleanCa.includes(cleanVal) || cleanVal.includes(cleanCa))) {
     return true;
   }
 

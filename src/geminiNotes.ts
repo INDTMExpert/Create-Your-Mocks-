@@ -1,6 +1,7 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import { ExtractedQuestion } from './types';
 import { fileToBase64 } from './gemini';
+import { sanitizeQuestionsEnglishOnly } from './lib/languageSanitizer';
 
 // Initialize the Gemini API client
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
@@ -12,14 +13,14 @@ const responseSchema = {
     type: Type.OBJECT,
     properties: {
       question_number: { type: Type.STRING, description: "Question number" },
-      question: { type: Type.STRING, description: "The generated MCQ question text" },
+      question: { type: Type.STRING, description: "The generated MCQ question text in English language only. Absolutely NO Hindi or Devanagari script." },
       question_type: { 
         type: Type.STRING, 
         description: "Must be 'MCQ'" 
       },
       options: {
         type: Type.OBJECT,
-        description: "Options for the generated MCQ",
+        description: "Options for the generated MCQ, strictly in English language with any Hindi removed",
         properties: {
           A: { type: Type.STRING },
           B: { type: Type.STRING },
@@ -27,9 +28,9 @@ const responseSchema = {
           D: { type: Type.STRING }
         }
       },
-      correct_answer: { type: Type.STRING, description: "The correct option (A, B, C, or D) accompanied by the answer text" },
-      explanation: { type: Type.STRING, description: "Detailed explanation of why the answer is correct and why others are wrong." },
-      subject: { type: Type.STRING, description: "Subject or topic derived from the text" },
+      correct_answer: { type: Type.STRING, description: "The correct option (A, B, C, or D) accompanied by the answer text in English language" },
+      explanation: { type: Type.STRING, description: "Detailed explanation in English of why the answer is correct and why others are wrong with zero Hindi words." },
+      subject: { type: Type.STRING, description: "Subject or topic derived from the text in English" },
       difficulty: { type: Type.STRING, description: "Estimated difficulty level (Easy, Medium, Hard)" },
       source_page: { type: Type.STRING, description: "Topic or conceptual header referenced" },
       confidence: { type: Type.STRING, description: "'High' or 'Low Confidence Extraction'" },
@@ -91,10 +92,15 @@ Capabilities & Rules:
 4. Formatting/Output:
 - You must output VALID JSON matching the schema array.
 - question_type must be "MCQ".
+
+5. STRICT LANGUAGE REQUIREMENT — ENGLISH ONLY (NO HINDI):
+- ALL generated questions, options (A, B, C, D), correct answers, explanations, and subjects MUST be strictly in the ENGLISH language.
+- Under NO circumstances should any Hindi language, words, sentences, or Devanagari script appear anywhere in the output.
+- Even if the uploaded study notes, images, or materials contain Hindi or bilingual text, comprehend the concepts but generate the questions, options, and explanations exclusively in clear, professional English.
     `;
 
     parts.push({
-      text: `Please analyze the provided study notes/material and generate EXACTLY ${questionCount} high-quality MCQ questions based on the concepts. Structure the response strictly in the requested JSON format. Ensure you generate exactly ${questionCount} questions.`,
+      text: `Please analyze the provided study notes/material and generate EXACTLY ${questionCount} high-quality MCQ questions based on the concepts. CRITICAL INSTRUCTION: Every question, option, answer, and explanation must be exclusively in the ENGLISH language with zero Hindi language or Devanagari script. Structure the response strictly in the requested JSON format. Ensure you generate exactly ${questionCount} questions.`,
     });
 
     const tools = useGoogleSearch ? [{ googleSearch: {} }] : [];
@@ -144,7 +150,8 @@ Capabilities & Rules:
 
     const text = response.text || "[]";
     const parsed = JSON.parse(text) as ExtractedQuestion[];
-    return parsed;
+    const sanitized = sanitizeQuestionsEnglishOnly(parsed);
+    return sanitized;
   } catch (error) {
     console.error("Error processing document via Gemini:", error);
     throw error;

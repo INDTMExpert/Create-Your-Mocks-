@@ -9,9 +9,11 @@ interface AnalyticsProps {
   timeSpentSeconds: number;
   testHistory?: TestAttemptRecord[]; // Pass past records to show trends
   onReviewMiskakes?: () => void;
+  onReviewMistakes?: () => void;
 }
 
-export function AnalyticsDashboard({ results, attempts, timeSpentSeconds, testHistory = [], onReviewMiskakes }: AnalyticsProps) {
+export function AnalyticsDashboard({ results, attempts, timeSpentSeconds, testHistory = [], onReviewMiskakes, onReviewMistakes }: AnalyticsProps) {
+  const handleReview = onReviewMistakes || onReviewMiskakes;
   const totalQuestions = results.length;
   const totalAttempted = Object.keys(attempts).length;
   const correctAnswers = Object.values(attempts).filter(a => a.isCorrect).length;
@@ -147,9 +149,9 @@ export function AnalyticsDashboard({ results, attempts, timeSpentSeconds, testHi
                  </div>
               </div>
 
-              {wrongAnswers > 0 && onReviewMiskakes && (
+              {wrongAnswers > 0 && handleReview && (
                 <button 
-                  onClick={onReviewMiskakes}
+                  onClick={handleReview}
                   className="w-full mt-6 bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/10 dark:hover:bg-rose-500/20 text-rose-700 dark:text-rose-400 border border-rose-200 dark:border-rose-500/30 font-bold uppercase tracking-widest text-xs py-3 rounded-xl transition-colors flex items-center justify-center gap-2"
                 >
                   <AlertTriangle size={16} /> Review Mistakes

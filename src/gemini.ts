@@ -1,5 +1,6 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import { ExtractedQuestion } from './types';
+import { sanitizeQuestionsEnglishOnly } from './lib/languageSanitizer';
 
 // Initialize the Gemini API client
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
@@ -12,14 +13,14 @@ const responseSchema = {
     type: Type.OBJECT,
     properties: {
       question_number: { type: Type.STRING, description: "Question number as found in document" },
-      question: { type: Type.STRING, description: "The extracted question text, including equations if any" },
+      question: { type: Type.STRING, description: "The extracted question text in English language only. Absolutely NO Hindi words or Devanagari script." },
       question_type: { 
         type: Type.STRING, 
         description: "Type of the question like MCQ, True/False, Descriptive, etc." 
       },
       options: {
         type: Type.OBJECT,
-        description: "Options for the question if it is an MCQ",
+        description: "Options for the question if it is an MCQ, strictly in English language with any Hindi text removed",
         properties: {
           A: { type: Type.STRING },
           B: { type: Type.STRING },
@@ -27,9 +28,9 @@ const responseSchema = {
           D: { type: Type.STRING }
         }
       },
-      correct_answer: { type: Type.STRING, description: "The correct answer correctly identified or deduced" },
-      explanation: { type: Type.STRING, description: "A simple, clean explanation of WHY the answer is correct." },
-      subject: { type: Type.STRING, description: "Subject or topic of the question" },
+      correct_answer: { type: Type.STRING, description: "The correct answer correctly identified or deduced in English only" },
+      explanation: { type: Type.STRING, description: "A simple, clean explanation in English of WHY the answer is correct with zero Hindi language." },
+      subject: { type: Type.STRING, description: "Subject or topic of the question in English" },
       difficulty: { type: Type.STRING, description: "Estimated difficulty level (e.g., Easy, Medium, Hard)" },
       source_page: { type: Type.STRING, description: "Page number or source identifier" },
       confidence: { type: Type.STRING, description: "'High' or 'Low Confidence Extraction' based on scan quality" },
@@ -106,10 +107,18 @@ Capabilities & Rules:
 - NEVER hallucinate text from unclear scans.
 - If confidence in reading/solving is low, set the "confidence" field to "Low Confidence Extraction".
 - Note if the question necessitates a diagram to be solved via "needs_diagram".
+
+6. STRICT LANGUAGE REQUIREMENT — ENGLISH ONLY (REMOVE HINDI):
+- ALL output MUST be strictly in the ENGLISH language.
+- Under NO circumstances should any Hindi words, sentences, or Devanagari script (e.g., हिन्दी, प्रश्न, उत्तर, आदि) appear in the output.
+- BILINGUAL EXAM PAPERS (ENGLISH + HINDI): Many exam papers and test series print questions in both English and Hindi (e.g., English text accompanied or preceded by Hindi translation, separated by slashes '/', dashes '-', brackets '()', or separate bilingual blocks). You MUST EXTRACT ONLY THE ENGLISH PORTION. Strip away, filter out, and completely remove all Hindi text, Hindi question translations, and Hindi option translations.
+- HINDI-ONLY QUESTIONS: If any question or options in the uploaded material are written only in Hindi, you MUST translate them accurately into professional English so the final output is 100% in English.
+- ALL OPTIONS (A, B, C, D) must contain ONLY the clean English choice text without any Hindi translations.
+- Explanations and correct answers must be written entirely in clear, grammatically correct English.
     `;
 
     parts.push({
-      text: "Please extract all questions from the provided documents following the instructions. Ensure you answer them and explain them. Structure the response strictly in the JSON format requested.",
+      text: "Please extract all questions from the provided documents following the instructions. CRITICAL INSTRUCTION: Every question, option, correct answer, explanation, and subject MUST be provided exclusively in the ENGLISH language. Completely remove and omit all Hindi language and Devanagari script. Structure the response strictly in the JSON format requested.",
     });
 
     const tools = useGoogleSearch ? [{ googleSearch: {} }] : [];
@@ -159,7 +168,8 @@ Capabilities & Rules:
 
     const text = response.text || "[]";
     const parsed = JSON.parse(text) as ExtractedQuestion[];
-    return parsed;
+    const sanitized = sanitizeQuestionsEnglishOnly(parsed);
+    return sanitized;
   } catch (error) {
     console.error("Error processing document via Gemini:", error);
     throw error;

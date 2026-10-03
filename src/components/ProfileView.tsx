@@ -154,10 +154,13 @@ function getBestSubject(attempts: TestAttemptRecord[]): string {
         subjectStats[sub].total += stats.total;
      });
   });
+
+  if (Object.keys(subjectStats).length === 0) return 'None (No attempts yet)';
+
   let best = 'None';
   let bestScore = -1;
   Object.entries(subjectStats).forEach(([sub, stats]) => {
-     if (stats.total > 0) { // Need at least 1 question
+     if (stats.total > 0) {
        const score = stats.correct / stats.total;
        if (score > bestScore) {
          bestScore = score;
@@ -165,7 +168,7 @@ function getBestSubject(attempts: TestAttemptRecord[]): string {
        }
      }
   });
-  return best === 'None' && Object.keys(subjectStats).length > 0 ? Object.keys(subjectStats)[0] : best;
+  return best !== 'None' ? best : 'None';
 }
 
 function getWeakestSubject(attempts: TestAttemptRecord[]): string {
@@ -177,6 +180,9 @@ function getWeakestSubject(attempts: TestAttemptRecord[]): string {
         subjectStats[sub].total += stats.total;
      });
   });
+
+  if (Object.keys(subjectStats).length === 0) return 'None (No attempts yet)';
+
   let weakest = 'None';
   let worstScore = 2; // more than 1
   Object.entries(subjectStats).forEach(([sub, stats]) => {
@@ -189,9 +195,9 @@ function getWeakestSubject(attempts: TestAttemptRecord[]): string {
      }
   });
   
-  if (worstScore === 1) return 'None (Perfect!)';
+  if (worstScore >= 1) return 'None (100% Perfect!)';
   
-  return weakest === 'None' && Object.keys(subjectStats).length > 0 ? Object.keys(subjectStats)[0] : weakest;
+  return weakest !== 'None' ? weakest : 'None';
 }
 
 function formatTime(seconds: number): string {

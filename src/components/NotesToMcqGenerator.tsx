@@ -1,11 +1,10 @@
 import React, { useState, useRef } from 'react';
-import { FileUp, BookOpenCheck, Loader2, AlertTriangle, FileText, Image as ImageIcon, X, CheckCircle2, ChevronDown, Save, BrainCircuit } from 'lucide-react';
+import { FileUp, BookOpenCheck, Loader2, AlertTriangle, FileText, Image as ImageIcon, X, CheckCircle2, ChevronDown, Save, BrainCircuit, Download } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ExtractedQuestion } from '../types';
 import { processNotesForMCQ } from '../geminiNotes';
 import { cn } from '../lib/utils';
-import { collection, addDoc, serverTimestamp } from 'firebase/firestore';
-import { db, auth, handleFirestoreError, OperationType } from '../firebase';
+import { auth, saveTest } from '../firebase';
 import { isOptionCorrect } from '../App';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -88,29 +87,40 @@ export function NotesToMcqGenerator() {
     
     const user = auth.currentUser;
     if (!user) {
-      alert("Please sign in to save your tests to the library.");
+      setError("Please sign in to save your tests to the library.");
       return;
     }
 
     setIsSaving(true);
     try {
-      const testData = {
-        userId: user.uid,
-        title: currentTestTitle || "Generated Note Quiz",
-        category: results[0]?.subject || "General",
-        questionsStringified: JSON.stringify(results),
-        createdAt: serverTimestamp(),
-        testType: 'notes_to_mcq',
-      };
-      
-      const docRef = await addDoc(collection(db, 'tests'), testData);
-      setSaveSuccess(true);
-      setCurrentTestId(docRef.id);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, 'tests');
+      const id = await saveTest(
+        user.uid,
+        currentTestTitle || "Generated Note Quiz",
+        results[0]?.subject || "General",
+        results,
+        'notes_to_mcq'
+      );
+      if (id) {
+        setSaveSuccess(true);
+        setCurrentTestId(id);
+      }
+    } catch (err: any) {
+      console.error("Save error:", err);
+      setError("Failed to save test to library: " + (err.message || "Unknown error"));
     } finally {
       setIsSaving(false);
     }
+  };
+
+  const exportJSON = () => {
+    if (!results) return;
+    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(results, null, 2));
+    const downloadAnchorNode = document.createElement('a');
+    downloadAnchorNode.setAttribute("href", dataStr);
+    downloadAnchorNode.setAttribute("download", `${(currentTestTitle || "note_quiz").replace(/\s+/g, '_')}.json`);
+    document.body.appendChild(downloadAnchorNode);
+    downloadAnchorNode.click();
+    downloadAnchorNode.remove();
   };
 
   return (
@@ -278,20 +288,29 @@ export function NotesToMcqGenerator() {
               </div>
             </div>
             
-            <button
-               onClick={handleSaveTest}
-               disabled={isSaving || !!currentTestId || saveSuccess}
-               className={cn(
-                 "w-full sm:w-auto px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all flex items-center gap-2 justify-center border",
-                 (currentTestId || saveSuccess) 
-                   ? "bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-400 opacity-70 cursor-not-allowed" 
-                   : isSaving ? "bg-indigo-50 dark:bg-indigo-500/10 border-indigo-200 dark:border-indigo-500/20 text-indigo-600 dark:text-indigo-400 opacity-50" 
-                   : "bg-indigo-50 dark:bg-indigo-500/10 border-indigo-200 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 shadow-sm"
-               )}
-            >
-               {(currentTestId || saveSuccess) ? <CheckCircle2 size={14} /> : isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
-               {(currentTestId || saveSuccess) ? 'Saved' : isSaving ? 'Saving...' : 'Save Mock Test'}
-            </button>
+            <div className="flex items-center gap-2 w-full sm:w-auto">
+              <button
+                onClick={handleSaveTest}
+                disabled={isSaving || !!currentTestId || saveSuccess}
+                className={cn(
+                  "flex-1 sm:flex-initial px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all flex items-center gap-2 justify-center border",
+                  (currentTestId || saveSuccess) 
+                    ? "bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-400 opacity-70 cursor-not-allowed" 
+                    : isSaving ? "bg-indigo-50 dark:bg-indigo-500/10 border-indigo-200 dark:border-indigo-500/20 text-indigo-600 dark:text-indigo-400 opacity-50" 
+                    : "bg-indigo-50 dark:bg-indigo-500/10 border-indigo-200 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-400 hover:bg-indigo-100 dark:hover:bg-indigo-500/20 shadow-sm"
+                )}
+              >
+                {(currentTestId || saveSuccess) ? <CheckCircle2 size={14} /> : isSaving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                {(currentTestId || saveSuccess) ? 'Saved' : isSaving ? 'Saving...' : 'Save Mock Test'}
+              </button>
+              <button
+                onClick={exportJSON}
+                className="flex-1 sm:flex-initial bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 px-4 py-2 rounded-lg text-[10px] font-bold uppercase tracking-wider hover:bg-slate-50 dark:hover:bg-slate-700 transition-all flex items-center gap-2 justify-center shadow-sm"
+              >
+                <Download size={14} />
+                Export JSON
+              </button>
+            </div>
           </div>
 
           <div className="space-y-6">
@@ -386,10 +405,10 @@ const GeneratedQuestionCard = React.memo(({ question, index }: { question: Extra
                     <span className="flex-1 text-[15px] font-medium leading-snug">{String(val)}</span>
                     
                     {(selectedOption || showExplanation) && isCorrect && (
-                      <CheckCircle2 size={16} className="text-emerald-500 absolute right-4 top-1/2 -translate-y-1/2 opacity-0 group-hover/option:opacity-100 transition-opacity" />
+                      <CheckCircle2 size={16} className="text-emerald-500 absolute right-4 top-1/2 -translate-y-1/2" />
                     )}
                     {(selectedOption || showExplanation) && isSelected && !isCorrect && (
-                      <X size={16} className="text-rose-500 absolute right-4 top-1/2 -translate-y-1/2 opacity-0 group-hover/option:opacity-100 transition-opacity" />
+                      <X size={16} className="text-rose-500 absolute right-4 top-1/2 -translate-y-1/2" />
                     )}
                  </div>
               );

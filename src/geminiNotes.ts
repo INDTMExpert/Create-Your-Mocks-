@@ -116,27 +116,38 @@ Capabilities & Rules:
           const result = await ai.models.generateContent(options);
           return result;
         } catch (error: any) {
-          if (error.status === 429 || (error.message && error.message.includes('429'))) {
+          const isQuotaError = error.status === 429 || 
+            (error.message && (error.message.includes('429') || error.message.includes('quota') || error.message.includes('RESOURCE_EXHAUSTED')));
+
+          if (isQuotaError) {
             attempt++;
             if (attempt >= maxRetries) {
-              throw error;
+              let friendlyMsg = "Gemini API rate limit or quota exceeded. Please wait a moment before trying again.";
+              try {
+                if (typeof error.message === 'string') {
+                  const match = error.message.match(/\{[\s\S]*"message"\s*:\s*"([^"]+)"[\s\S]*\}/);
+                  if (match && match[1]) {
+                    friendlyMsg = match[1];
+                  } else if (error.message.length < 300) {
+                    friendlyMsg = error.message;
+                  }
+                }
+              } catch {}
+              throw new Error(friendlyMsg);
             }
             console.warn(`Rate limit hit. Retrying attempt ${attempt}...`);
-            
-            // Wait longer after each failed attempt (e.g., 2s, 4s, 8s)
-            const waitTime = Math.pow(2, attempt) * 1000; 
+            const waitTime = Math.pow(2, attempt) * 1500; 
             await delay(waitTime);
           } else {
-            // If it's a different error (like 401 Unauthorized), throw it immediately
             throw error; 
           }
         }
       }
-      throw new Error("Max retries reached. Please check your API quota.");
+      throw new Error("API request timed out or exceeded retry attempts. Please try again.");
     };
 
     const response = await generateContentWithRetry({
-      model: 'gemini-3.1-pro-preview',
+      model: 'gemini-3.8-flash',
       contents: parts,
       config: {
         systemInstruction,

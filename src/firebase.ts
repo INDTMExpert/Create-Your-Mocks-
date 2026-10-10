@@ -89,6 +89,40 @@ export async function saveTest(userId: string, title: string, category: string, 
   }
 }
 
+// Local test metadata overrides helpers for offline resilience & optimistic edits
+export function getLocalTestOverrides(userId?: string): Record<string, { title?: string; category?: string; testType?: string }> {
+  const uid = userId || auth.currentUser?.uid;
+  if (!uid) return {};
+  try {
+    const raw = localStorage.getItem(`cym_test_overrides_${uid}`);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveLocalTestOverride(testId: string, override: { title?: string; category?: string; testType?: string }, userId?: string) {
+  const uid = userId || auth.currentUser?.uid;
+  if (!uid) return;
+  try {
+    const current = getLocalTestOverrides(uid);
+    current[testId] = { ...(current[testId] || {}), ...override };
+    localStorage.setItem(`cym_test_overrides_${uid}`, JSON.stringify(current));
+  } catch (e) {
+    console.warn('Failed to save local test override', e);
+  }
+}
+
+export function removeLocalTestOverride(testId: string, userId?: string) {
+  const uid = userId || auth.currentUser?.uid;
+  if (!uid) return;
+  try {
+    const current = getLocalTestOverrides(uid);
+    delete current[testId];
+    localStorage.setItem(`cym_test_overrides_${uid}`, JSON.stringify(current));
+  } catch {}
+}
+
 export async function getSavedTests(userId: string): Promise<SavedTest[]> {
   const pathForList = 'tests';
   try {
@@ -117,6 +151,17 @@ export async function getSavedTests(userId: string): Promise<SavedTest[]> {
         testType: data.testType || 'paper_scanner'
       });
     });
+
+    // Merge any locally saved metadata overrides (e.g., edited titles/categories/folders)
+    const localOverrides = getLocalTestOverrides(userId);
+    tests.forEach((t) => {
+      if (localOverrides[t.id]) {
+        if (localOverrides[t.id].title !== undefined) t.title = localOverrides[t.id].title!;
+        if (localOverrides[t.id].category !== undefined) t.category = localOverrides[t.id].category!;
+        if (localOverrides[t.id].testType !== undefined) t.testType = localOverrides[t.id].testType!;
+      }
+    });
+
     // Sort by createdAt descending locally
     return tests.sort((a, b) => {
        const timeA = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
@@ -129,7 +174,8 @@ export async function getSavedTests(userId: string): Promise<SavedTest[]> {
   }
 }
 
-export async function deleteTest(testId: string) {
+export async function deleteTest(testId: string, userId?: string) {
+  removeLocalTestOverride(testId, userId);
   const pathForDelete = `tests/${testId}`;
   try {
     await deleteDoc(doc(db, 'tests', testId));
@@ -138,7 +184,8 @@ export async function deleteTest(testId: string) {
   }
 }
 
-export async function updateTestTitleAndCategory(testId: string, title?: string, category?: string) {
+export async function updateTestTitleAndCategory(testId: string, title?: string, category?: string, userId?: string) {
+  saveLocalTestOverride(testId, { title, category }, userId);
   const pathForUpdate = `tests/${testId}`;
   try {
     const changes: any = {};
@@ -152,7 +199,8 @@ export async function updateTestTitleAndCategory(testId: string, title?: string,
   }
 }
 
-export async function updateTestType(testId: string, testType: string) {
+export async function updateTestType(testId: string, testType: string, userId?: string) {
+  saveLocalTestOverride(testId, { testType }, userId);
   const pathForUpdate = `tests/${testId}`;
   try {
     await updateDoc(doc(db, 'tests', testId), { testType });
@@ -161,7 +209,8 @@ export async function updateTestType(testId: string, testType: string) {
   }
 }
 
-export async function updateMultipleTestTypes(testIds: string[], testType: string) {
+export async function updateMultipleTestTypes(testIds: string[], testType: string, userId?: string) {
+  testIds.forEach((id) => saveLocalTestOverride(id, { testType }, userId));
   try {
     const promises = testIds.map(testId => 
       updateDoc(doc(db, 'tests', testId), { testType })

@@ -1,61 +1,71 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // 0. Global Safety Net
-    match /{document=**} {
-      allow read, write: if false;
+    // Helper functions
+    function signedIn() { 
+      return request.auth != null; 
     }
-
-    // Primitives
-    function isSignedIn() { 
-      return request.auth != null && request.auth.token.email_verified == true; 
+    function owns(data) { 
+      return signedIn() && data.userId == request.auth.uid; 
     }
-    function incoming() { return request.resource.data; }
-    function existing() { return resource.data; }
-    function isValidId(id) { 
-      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); 
+    function incoming() { 
+      return request.resource.data; 
     }
-    
-    // Validation Blueprints
-    function isValidTest(data) {
-      return data.keys().hasAll(['userId', 'title', 'questionsStringified', 'createdAt']) &&
-             data.keys().size() == (4 + (data.keys().hasAll(['category']) ? 1 : 0) + (data.keys().hasAll(['testType']) ? 1 : 0)) &&
-             data.userId == request.auth.uid &&
-             data.title is string && data.title.size() <= 200 &&
-             (data.keys().hasAll(['category']) ? data.category is string && data.category.size() <= 100 : true) &&
-             (data.keys().hasAll(['testType']) ? data.testType is string && data.testType.size() <= 50 : true) &&
-             data.questionsStringified is string && data.questionsStringified.size() <= 1000000 &&
-             data.createdAt == request.time;
+    function existing() { 
+      return resource.data; 
     }
 
     match /tests/{testId} {
-      // Allow read if user is the owner
-      allow get: if isSignedIn() && isValidId(testId) && existing().userId == request.auth.uid;
-      // Allow list if evaluating resource.data.userId
-      allow list: if isSignedIn() && existing().userId == request.auth.uid;
-      
-      // Allow create
-      allow create: if isSignedIn() && isValidId(testId) && isValidTest(incoming());
-      
-      // Allow delete
-      allow delete: if isSignedIn() && isValidId(testId) && existing().userId == request.auth.uid;
-      
-      // Allow update
-      allow update: if isSignedIn() && isValidId(testId) && existing().userId == request.auth.uid &&
-                    incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'testType']) &&
-                    (incoming().keys().hasAll(['title']) ? incoming().title is string && incoming().title.size() <= 200 : true) &&
-                    (incoming().keys().hasAll(['category']) ? incoming().category is string && incoming().category.size() <= 100 : true) &&
-                    (incoming().keys().hasAll(['testType']) ? incoming().testType is string && incoming().testType.size() <= 50 : true);
-    }
+      // Allow reading test if the user is signed in and owns it
+      allow get: if signedIn() && (!exists(/databases/$(database)/documents/tests/$(testId)) || owns(existing()));
+      allow list, delete: if owns(existing());
 
-    match /users/{userId} {
-      allow read, create, update: if isSignedIn() && request.auth.uid == userId;
+      // Allow creating tests (supports direct questionsStringified and metadata)
+      allow create: if owns(incoming()) &&
+        incoming().title is string && incoming().title.size() > 0 && incoming().title.size() <= 200 &&
+        (!('category' in incoming()) || (incoming().category is string && incoming().category.size() <= 100)) &&
+        (!('testType' in incoming()) || (incoming().testType is string && incoming().testType.size() <= 50)) &&
+        (!('questionsStringified' in incoming()) || (incoming().questionsStringified is string && incoming().questionsStringified.size() <= 1000000)) &&
+        (incoming().createdAt == request.time || incoming().createdAt is timestamp);
+
+      // Allow updating title, category, testType, updatedAt, or questionsStringified while preserving ownership
+      allow update: if owns(existing()) &&
+        incoming().userId == existing().userId &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'testType', 'updatedAt', 'questionsStringified']) &&
+        (!('title' in incoming()) || (incoming().title is string && incoming().title.size() > 0 && incoming().title.size() <= 200)) &&
+        (!('category' in incoming()) || (incoming().category is string && incoming().category.size() <= 100)) &&
+        (!('testType' in incoming()) || (incoming().testType is string && incoming().testType.size() <= 50)) &&
+        (!('questionsStringified' in incoming()) || (incoming().questionsStringified is string && incoming().questionsStringified.size() <= 1000000));
+
+      // Question chunks subcollection (for large chunked tests)
+      match /question_chunks/{chunkId} {
+        allow read, delete: if owns(get(/databases/$(database)/documents/tests/$(testId)).data);
+        allow create, update: if owns(getAfter(/databases/$(database)/documents/tests/$(testId)).data) &&
+          incoming().keys().hasOnly(['questionsStringified', 'index']) &&
+          incoming().questionsStringified is string && incoming().questionsStringified.size() <= 900000 &&
+          incoming().index is int && incoming().index >= 0 && incoming().index < 400;
+      }
     }
 
     match /test_attempts/{attemptId} {
-      allow list: if isSignedIn() && existing().userId == request.auth.uid;
-      allow read: if isSignedIn() && existing().userId == request.auth.uid;
-      allow create: if isSignedIn() && incoming().userId == request.auth.uid;
+      allow get: if signedIn() && (!exists(/databases/$(database)/documents/test_attempts/$(attemptId)) || owns(existing()));
+      allow list, delete: if owns(existing());
+      allow create: if owns(incoming()) &&
+        (incoming().createdAt == request.time || incoming().createdAt is timestamp) &&
+        incoming().totalQuestions is number && incoming().totalQuestions >= 0 &&
+        incoming().correctCount is number && incoming().correctCount >= 0 &&
+        incoming().incorrectCount is number && incoming().incorrectCount >= 0 &&
+        incoming().skippedCount is number && incoming().skippedCount >= 0 &&
+        incoming().totalTimeSeconds is number && incoming().totalTimeSeconds >= 0;
+    }
+
+    match /users/{userId} {
+      allow read: if signedIn() && request.auth.uid == userId;
+      allow create, update: if signedIn() && request.auth.uid == userId && incoming().userId == userId &&
+        incoming().totalMockTests is number && incoming().totalMockTests >= 0 &&
+        incoming().totalQuestionsSolved is number && incoming().totalQuestionsSolved >= 0 &&
+        incoming().correctQuestionsTotal is number && incoming().correctQuestionsTotal >= 0;
+      allow delete: if false;
     }
   }
 }

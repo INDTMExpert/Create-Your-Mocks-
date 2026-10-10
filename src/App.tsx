@@ -1,5 +1,5 @@
 import React, { useState, useRef, ChangeEvent, useEffect, Suspense, lazy } from 'react';
-import { FileUp, BookOpenCheck, Settings, Search, CheckCircle2, AlertTriangle, FileText, Download, X, SearchCheck, ChevronDown, ChevronLeft, Check, Loader2, Image as ImageIcon, BarChart2, Target, LogIn, LogOut, Save, Library, Trash2, Edit2, Play, BrainCircuit, Folder, FolderOpen, MoreHorizontal, MoveRight, CheckSquare } from 'lucide-react';
+import { FileUp, BookOpenCheck, Settings, Search, CheckCircle2, AlertTriangle, FileText, Download, X, SearchCheck, ChevronDown, ChevronLeft, Check, Loader2, Image as ImageIcon, BarChart2, Target, LogIn, LogOut, Save, Library, Trash2, Edit2, Play, BrainCircuit, Folder, FolderOpen, MoreHorizontal, MoveRight, CheckSquare, User as UserIcon, Sparkles, Home } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { processDocument } from './gemini';
 import { ExtractedQuestion, TestAttemptRecord } from './types';
@@ -9,6 +9,11 @@ import { auth, signInWithGoogle, logoutUser, saveTest, getSavedTests, deleteTest
 import { onAuthStateChanged, User } from 'firebase/auth';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+
+import { HomePage } from './components/HomePage';
+import { SAMPLE_TESTS, SampleTestConfig } from './lib/sampleTests';
+import { PaperScannerView } from './components/PaperScannerView';
+import { LibraryView } from './components/LibraryView';
 
 const NotesToMcqGenerator = lazy(() => import('./components/NotesToMcqGenerator').then(module => ({ default: module.NotesToMcqGenerator })));
 
@@ -23,7 +28,7 @@ import { getTestAttempts } from './firebase';
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
-  const [appView, setAppView] = useState<'create' | 'library' | 'notes' | 'profile'>('create');
+  const [appView, setAppView] = useState<'home' | 'create' | 'library' | 'notes' | 'profile'>('home');
   
   const [files, setFiles] = useState<File[]>([]);
   const [useGoogleSearch, setUseGoogleSearch] = useState<boolean>(true);
@@ -34,6 +39,7 @@ export default function App() {
   const [isDashboardView, setIsDashboardView] = useState<boolean>(false);
   const [isExamSubmitted, setIsExamSubmitted] = useState<boolean>(false);
   const [reviewFilterMode, setReviewFilterMode] = useState<'all' | 'mistakes' | 'correct' | 'skipped'>('all');
+  const [targetQuestionIndex, setTargetQuestionIndex] = useState<number>(0);
   const [hasAutoTransitioned, setHasAutoTransitioned] = useState<boolean>(false);
   
   const [startTime, setStartTime] = useState<number | null>(null);
@@ -44,6 +50,14 @@ export default function App() {
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [currentTestTitle, setCurrentTestTitle] = useState('');
   const [currentTestId, setCurrentTestId] = useState<string | null>(null);
+
+  const [scanProgress, setScanProgress] = useState<{
+    batch: number;
+    questionsCount: number;
+    status: string;
+    canStopEarly?: boolean;
+  } | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
   
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -83,8 +97,34 @@ export default function App() {
     setAttempts({});
     setIsDashboardView(false);
     setHasAutoTransitioned(false);
+
+    const abortController = new AbortController();
+    abortControllerRef.current = abortController;
+    setScanProgress({
+      batch: 1,
+      questionsCount: 0,
+      status: 'Initializing high-capacity scanner and analyzing document structure...',
+      canStopEarly: false,
+    });
+
     try {
-      const extracted = await processDocument(files, useGoogleSearch);
+      const extracted = await processDocument(files, useGoogleSearch, {
+        onProgress: (info) => {
+          setScanProgress({
+            batch: info.batchNumber,
+            questionsCount: info.questionsCount,
+            status: info.status,
+            canStopEarly: info.canStopEarly,
+          });
+        },
+        signal: abortController.signal,
+      });
+
+      if (extracted.length === 0) {
+        setError("No questions could be extracted from the document. Please ensure the scan is clear.");
+        return;
+      }
+
       setResults(extracted);
       if (files.length > 0) {
         let title = files[0].name;
@@ -93,10 +133,22 @@ export default function App() {
         setCurrentTestTitle(title);
       }
     } catch (err: any) {
-      console.error(err);
-      setError(err?.message || "Failed to extract data. Please try again or reduce file size.");
+      if (err.name === 'AbortError') {
+        // Stopped by user
+      } else {
+        console.error(err);
+        setError(err?.message || "Failed to extract data. Please try again or reduce file size.");
+      }
     } finally {
       setIsProcessing(false);
+      setScanProgress(null);
+      abortControllerRef.current = null;
+    }
+  };
+
+  const handleStopScanningEarly = () => {
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
     }
   };
 
@@ -158,8 +210,11 @@ export default function App() {
           if (data.currentTestTitle) setCurrentTestTitle(data.currentTestTitle);
           if (data.currentTestId) setCurrentTestId(data.currentTestId);
           if (data.attempts) setAttempts(data.attempts);
-          if (typeof data.isExamSubmitted === 'boolean') setIsExamSubmitted(data.isExamSubmitted);
-          if (typeof data.isDashboardView === 'boolean') setIsDashboardView(data.isDashboardView);
+          if (typeof data.isExamSubmitted === 'boolean') {
+            setIsExamSubmitted(data.isExamSubmitted);
+            // Unfinished quiz must never auto-open analytics; analytics appears only after valid completion
+            setIsDashboardView(data.isExamSubmitted ? (typeof data.isDashboardView === 'boolean' ? data.isDashboardView : true) : false);
+          }
           if (typeof data.timeSpent === 'number') setTimeSpent(data.timeSpent);
           if (data.startTime) setStartTime(data.startTime);
           if (data.reviewFilterMode) setReviewFilterMode(data.reviewFilterMode);
@@ -210,7 +265,33 @@ export default function App() {
     setCurrentTestId(null);
     setStartTime(null);
     setTimeSpent(0);
+    setAppView('home');
   };
+
+  const handleStartSampleTest = (sample: SampleTestConfig) => {
+    setResults(sample.questions);
+    setCurrentTestTitle(sample.title);
+    setCurrentTestId(sample.id);
+    setFiles([]);
+    setAttempts({});
+    setIsDashboardView(false);
+    setIsExamSubmitted(false);
+    setReviewFilterMode('all');
+    setTimeSpent(0);
+    setStartTime(Date.now());
+    setTargetQuestionIndex(0);
+    setHasAutoTransitioned(false);
+    setAppView('create');
+    setSaveSuccess(true);
+    setError(null);
+  };
+
+  const activeTestSession = results && results.length > 0 ? {
+    title: currentTestTitle || 'In-Progress CBT Mock Test',
+    questionCount: results.length,
+    completedCount: Object.keys(attempts).length,
+    isSubmitted: isExamSubmitted,
+  } : null;
 
   const handleAnswer = React.useCallback((index: number, optionKey: string, isCorrect: boolean) => {
     setAttempts(prev => ({
@@ -234,6 +315,16 @@ export default function App() {
       saveCurrentAttempt(spentSeconds, attempts);
     }
   }, [user, results, attempts, currentTestId, currentTestTitle, startTime]);
+
+  const handleRetakeExam = React.useCallback(() => {
+    setAttempts({});
+    setIsExamSubmitted(false);
+    setIsDashboardView(false);
+    setReviewFilterMode('all');
+    setTargetQuestionIndex(0);
+    setTimeSpent(0);
+    setStartTime(Date.now());
+  }, []);
 
   useEffect(() => {
     if (results && results.length > 0 && !isDashboardView && startTime === null) {
@@ -316,88 +407,132 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-[100dvh] bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-200 font-sans flex flex-col transition-colors duration-300">
-      <header className="bg-white/80 dark:bg-slate-950/80 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 sticky top-0 z-40 w-full shrink-0">
-        <div className={cn("mx-auto h-16 flex items-center justify-between transition-all", results ? "w-full px-4 sm:px-6 lg:px-8" : "max-w-7xl px-4 sm:px-6 lg:px-8")}>
-          <div className="flex items-center gap-3 cursor-pointer" onClick={() => setAppView('create')}>
-            <div className="w-10 h-10 bg-cyan-500/20 rounded-lg flex items-center justify-center border border-cyan-500/50 shadow-[0_0_15px_rgba(6,182,212,0.3)]">
-              <BookOpenCheck size={20} className="text-cyan-400" />
+    <div className="min-h-[100dvh] bg-[#030816] text-[#F8FAFC] font-sans flex flex-col selection:bg-cyan-500/30 selection:text-white transition-colors duration-300">
+      <header className="bg-[#050C1F]/90 backdrop-blur-md border-b border-[#16233B] sticky top-0 z-40 w-full shrink-0">
+        <div className={cn("mx-auto h-16 flex items-center justify-between transition-all px-4 sm:px-6 lg:px-8", results && appView === 'create' ? "w-full" : "max-w-7xl")}>
+          {/* Logo brand matching reference */}
+          <div className="flex items-center gap-3 cursor-pointer select-none" onClick={() => setAppView('home')}>
+            <div className="w-10 h-10 bg-cyan-500/15 rounded-xl flex items-center justify-center border border-cyan-400/60 shadow-[0_0_15px_rgba(0,212,255,0.35)]">
+              <BookOpenCheck size={20} className="text-[#00D4FF]" />
             </div>
             <div>
-              <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white uppercase">Create Your <span className="text-cyan-600 dark:text-cyan-500">Mock</span></h1>
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 uppercase tracking-widest font-semibold hidden sm:block">Your Questions/Notes to Our Mocks</p>
+              <h1 className="text-base sm:text-lg font-extrabold tracking-tight text-white uppercase flex items-center gap-1.5">
+                <span>CREATE YOUR</span>
+                <span className="text-[#00D4FF] drop-shadow-[0_0_12px_rgba(0,212,255,0.4)]">MOCK</span>
+              </h1>
+              <p className="text-[9px] text-[#94A3B8] uppercase tracking-widest font-semibold hidden sm:block">
+                Your Questions/Notes to Our Mocks
+              </p>
             </div>
           </div>
           
-          <div className="flex items-center gap-4">
-            <div className="hidden md:flex items-center gap-2 mr-2">
-              <button
-                onClick={() => setAppView('create')}
-                className={cn(
-                  "flex items-center gap-2 px-3 py-1.5 border rounded text-[10px] font-bold uppercase tracking-widest transition-colors",
-                  appView === 'create' ? "bg-cyan-50 dark:bg-cyan-500/10 border-cyan-200 dark:border-cyan-500/30 text-cyan-700 dark:text-cyan-400" : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
-                )}
-              >
-                <FileUp size={14} />
-                Paper Scanner
-              </button>
-              <button
-                onClick={() => setAppView('notes')}
-                className={cn(
-                  "flex items-center gap-2 px-3 py-1.5 border rounded text-[10px] font-bold uppercase tracking-widest transition-colors",
-                  appView === 'notes' ? "bg-indigo-50 dark:bg-indigo-500/10 border-indigo-200 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-400" : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
-                )}
-              >
-                <BrainCircuit size={14} />
-                Notes to MCQ
-              </button>
-            </div>
+          {/* Centered navigation tabs matching reference image */}
+          <nav className="flex items-center gap-1 sm:gap-2">
+            <button
+              onClick={() => setAppView('home')}
+              className={cn(
+                "flex items-center gap-2 px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold transition-all",
+                appView === 'home'
+                  ? "bg-[#0B152A] border border-cyan-400 text-white shadow-[0_0_15px_rgba(0,212,255,0.25)]"
+                  : "text-slate-400 hover:text-white hover:bg-slate-900/60"
+              )}
+            >
+              <Home size={15} className={appView === 'home' ? "text-[#00D4FF]" : ""} />
+              <span>Home</span>
+            </button>
+
+            <button
+              onClick={() => setAppView('create')}
+              className={cn(
+                "flex items-center gap-2 px-3 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all",
+                appView === 'create'
+                  ? "bg-[#0B152A] border border-cyan-400 text-white shadow-[0_0_15px_rgba(0,212,255,0.25)]"
+                  : "text-slate-400 hover:text-white hover:bg-slate-900/60"
+              )}
+            >
+              <FileUp size={15} className={appView === 'create' ? "text-[#00D4FF]" : ""} />
+              <span className="hidden sm:inline">Paper Scanner</span>
+            </button>
+
+            <button
+              onClick={() => setAppView('notes')}
+              className={cn(
+                "flex items-center gap-2 px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold transition-all",
+                appView === 'notes'
+                  ? "bg-[#0B152A] border border-[#A855F7] text-white shadow-[0_0_15px_rgba(168,85,247,0.35)]"
+                  : "text-slate-400 hover:text-white hover:bg-slate-900/60"
+              )}
+            >
+              <BrainCircuit size={15} className={appView === 'notes' ? "text-[#C084FC]" : ""} />
+              <span className="hidden sm:inline">Notes to MCQ</span>
+            </button>
+
+            <button
+              onClick={() => setAppView(appView === 'library' ? 'home' : 'library')}
+              className={cn(
+                "flex items-center gap-2 px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold transition-all",
+                appView === 'library'
+                  ? "bg-[#0B152A] border border-cyan-400 text-white shadow-[0_0_15px_rgba(0,212,255,0.25)]"
+                  : "text-slate-400 hover:text-white hover:bg-slate-900/60"
+              )}
+            >
+              <Library size={15} className={appView === 'library' ? "text-[#00D4FF]" : ""} />
+              <span className="hidden md:inline">My Tests</span>
+            </button>
+
+            <button
+              onClick={() => setAppView(appView === 'profile' ? 'home' : 'profile')}
+              className={cn(
+                "flex items-center gap-2 px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold transition-all",
+                appView === 'profile'
+                  ? "bg-[#0B152A] border border-cyan-400 text-white shadow-[0_0_15px_rgba(0,212,255,0.25)]"
+                  : "text-slate-400 hover:text-white hover:bg-slate-900/60"
+              )}
+            >
+              <UserIcon size={15} className={appView === 'profile' ? "text-[#00D4FF]" : ""} />
+              <span className="hidden md:inline">Profile</span>
+            </button>
+          </nav>
+
+          {/* User Profile Avatar / Sign In */}
+          <div className="flex items-center gap-3">
             {user ? (
-              <div className="flex items-center gap-4">
-                <button
-                  onClick={() => setAppView(appView === 'library' ? 'create' : 'library')}
-                  className={cn(
-                    "hidden sm:flex items-center gap-2 px-3 py-1.5 border rounded text-[10px] font-bold uppercase tracking-widest transition-colors",
-                    appView === 'library' ? "bg-cyan-500/10 border-cyan-500/30 text-cyan-700 dark:text-cyan-400" : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
-                  )}
-                >
-                  <Library size={14} />
-                  My Tests
-                </button>
+              <div className="flex items-center gap-2.5">
                 <button
                   onClick={() => setAppView(appView === 'profile' ? 'create' : 'profile')}
-                  className={cn(
-                    "hidden sm:flex items-center gap-2 px-3 py-1.5 border rounded text-[10px] font-bold uppercase tracking-widest transition-colors",
-                    appView === 'profile' ? "bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-400" : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
-                  )}
+                  className="relative w-9 h-9 rounded-full ring-2 ring-cyan-500/60 shadow-[0_0_12px_rgba(0,212,255,0.35)] overflow-hidden transition-transform hover:scale-105"
+                  title={user.displayName || user.email || 'Profile'}
                 >
-                  <div className="w-4 h-4 bg-cyan-100 dark:bg-cyan-900/30 rounded-full flex items-center justify-center text-cyan-600 dark:text-cyan-400 text-[8px] font-bold uppercase overflow-hidden shrink-0">
-                    {user.photoURL ? <img src={user.photoURL} alt="Avatar" className="w-full h-full object-cover" /> : user.displayName?.charAt(0) || 'U'}
-                  </div>
-                  Profile
+                  {user.photoURL ? (
+                    <img src={user.photoURL} alt="Avatar" className="w-full h-full object-cover" />
+                  ) : (
+                    <div className="w-full h-full bg-cyan-900/60 text-cyan-300 font-bold flex items-center justify-center text-xs">
+                      {user.displayName?.charAt(0) || 'U'}
+                    </div>
+                  )}
                 </button>
                 <button
                   onClick={logoutUser}
-                  className="px-3 py-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-[10px] font-bold text-slate-600 dark:text-slate-400 uppercase tracking-widest hover:text-slate-900 dark:hover:text-white hover:border-slate-300 dark:hover:border-slate-500 transition-colors flex items-center gap-2"
+                  className="hidden sm:flex p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-rose-400 hover:border-rose-900 transition-colors"
+                  title="Sign Out"
                 >
-                  <LogOut size={14} />
-                  <span className="hidden sm:inline">Sign Out</span>
+                  <LogOut size={15} />
                 </button>
               </div>
             ) : (
-                <button
-                  onClick={async () => {
-                    try {
-                      await signInWithGoogle();
-                    } catch (err: any) {
-                      setError(err.message || 'Login failed');
-                    }
-                  }}
-                  className="px-3 py-1.5 bg-cyan-50 dark:bg-cyan-500/10 border border-cyan-200 dark:border-cyan-500/30 text-cyan-700 dark:text-cyan-400 rounded text-[10px] font-bold uppercase tracking-widest hover:bg-cyan-100 dark:hover:bg-cyan-500/20 transition-colors flex items-center gap-2"
-                >
-                  <LogIn size={14} />
-                  <span className="hidden sm:inline">Sign in to Save</span>
-                </button>
+              <button
+                onClick={async () => {
+                  try {
+                    await signInWithGoogle();
+                  } catch (err: any) {
+                    setError(err.message || 'Login failed');
+                  }
+                }}
+                className="px-3.5 py-1.5 rounded-xl bg-cyan-500/10 border border-cyan-400/40 text-[#00D4FF] hover:bg-cyan-500/20 font-bold text-xs uppercase tracking-wider flex items-center gap-1.5 shadow-[0_0_12px_rgba(0,212,255,0.2)] transition-all"
+              >
+                <LogIn size={13} />
+                <span>Sign In</span>
+              </button>
             )}
           </div>
         </div>
@@ -405,143 +540,39 @@ export default function App() {
 
       <main className={cn(
         "flex-1 w-full mx-auto transition-all",
-        results
+        results && appView === 'create'
           ? "max-w-none px-2 sm:px-4 lg:px-6 py-2 sm:py-4 pb-20 sm:pb-8"
-          : "max-w-7xl px-4 sm:px-6 lg:px-8 py-8 md:py-12 pb-24 sm:pb-12"
+          : appView === 'library'
+          ? "w-full max-w-[1920px] px-2 sm:px-4 lg:px-6 xl:px-8 py-3 md:py-5 pb-20"
+          : "max-w-7xl px-4 sm:px-6 lg:px-8 py-6 md:py-8 pb-20"
       )}>
-        {error && (
-          <div className="mb-6 flex items-start gap-3 bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 p-4 rounded-lg border border-red-200 dark:border-red-900/50 text-xs font-mono relative z-10">
-            <AlertTriangle size={16} className="shrink-0 mt-0.5" />
-            <div>{error}</div>
-            <button onClick={() => setError(null)} className="ml-auto text-red-500 hover:text-red-700">
-              <X size={16} />
-            </button>
-          </div>
-        )}
         <AnimatePresence mode="wait">
           {appView === 'profile' && user ? (
-             <ProfileView key="profile" user={user} />
+             <ProfileView
+               key="profile"
+               user={user}
+               onNavigateTests={() => setAppView('library')}
+               onNavigateScanner={() => setAppView('create')}
+               onNavigateNotes={() => setAppView('notes')}
+             />
           ) : appView === 'library' ? (
-             <LibraryView key="library" user={user as User} onLoadTest={loadTest} />
+             <LibraryView
+               key="library"
+               user={user as User}
+               onLoadTest={loadTest}
+               onNavigateCreate={() => setAppView('create')}
+               onNavigateNotes={() => setAppView('notes')}
+             />
           ) : appView === 'notes' ? (
              <Suspense fallback={
                <div className="w-full h-[60vh] flex flex-col items-center justify-center -mt-10">
                  <Loader2 size={32} className="animate-spin text-indigo-500 mb-4" />
-                 <p className="text-xs font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">Loading AI Generator...</p>
+                 <p className="text-xs font-bold uppercase tracking-widest text-slate-400">Loading AI Generator...</p>
                </div>
              }>
                <NotesToMcqGenerator key="notes" />
              </Suspense>
-          ) : !results ? (
-            <motion.div
-              key="upload"
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              className="max-w-3xl mx-auto"
-            >
-              <div className="text-center mb-8">
-                <h2 className="text-2xl md:text-3xl font-bold tracking-tight text-slate-900 dark:text-white mb-2 uppercase">
-                  Paper Scanner
-                </h2>
-                <p className="text-sm text-slate-500 dark:text-slate-400 uppercase tracking-widest max-w-xl mx-auto">
-                  Upload and convert question papers or test series into interactive mock tests.
-                </p>
-              </div>
-
-              <div className="bg-white dark:bg-slate-900/50 rounded-xl border border-slate-200 dark:border-slate-800 p-6 md:p-8 backdrop-blur-sm relative overflow-hidden group shadow-sm">
-                {/* Simulated scan line visual */}
-                <div 
-                  className="absolute inset-0 bg-transparent h-40 w-full animate-pulse opacity-40 pointer-events-none" 
-                  style={{ backgroundImage: 'linear-gradient(to bottom, transparent, rgba(6,182,212,0.05), transparent)' }}
-                ></div>
-
-                <div
-                  className="border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 rounded-xl p-8 text-center hover:bg-slate-100 dark:hover:bg-slate-800/80 hover:border-cyan-400 dark:hover:border-cyan-500/50 transition-colors cursor-pointer group/drop relative z-10"
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <div className="w-16 h-16 bg-cyan-50 dark:bg-cyan-500/10 border border-cyan-100 dark:border-cyan-500/20 text-cyan-600 dark:text-cyan-400 rounded-lg flex items-center justify-center mx-auto mb-4 group-hover/drop:scale-105 transition-transform group-hover/drop:shadow-[0_0_15px_rgba(6,182,212,0.3)]">
-                    <FileUp size={28} />
-                  </div>
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-1 uppercase tracking-widest">Select Source Data</h3>
-                  <p className="text-[10px] text-slate-500 mb-4 font-mono">SUPPORTED: PDF, JPG, PNG (MAX_SIZE ~10MB)</p>
-                  <input
-                    type="file"
-                    multiple
-                    accept="application/pdf,image/png,image/jpeg,image/webp"
-                    className="hidden"
-                    ref={fileInputRef}
-                    onChange={handleFileChange}
-                  />
-                  <button className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 px-4 py-2 rounded-lg text-xs font-bold uppercase tracking-widest hover:bg-slate-50 dark:hover:bg-slate-700 hover:text-slate-900 dark:hover:text-white transition-colors shadow-sm">
-                    Browse Files
-                  </button>
-                </div>
-
-                {files.length > 0 && (
-                  <div className="mt-8 relative z-10">
-                    <div className="flex items-center justify-between mb-3 border-b border-slate-200 dark:border-slate-800 pb-2">
-                      <h4 className="text-[10px] font-bold text-slate-500 tracking-widest uppercase">Target Payload</h4>
-                      <span className="text-[10px] font-mono text-cyan-600 dark:text-cyan-400">{files.length} ITEMS</span>
-                    </div>
-                    <ul className="space-y-2">
-                       {files.map((file, idx) => (
-                        <li key={idx} className="flex items-center justify-between bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3">
-                          <div className="flex items-center gap-3 overflow-hidden">
-                            {file.type.includes('pdf') ? <FileText size={16} className="text-rose-500 shrink-0" /> : <ImageIcon size={16} className="text-cyan-500 shrink-0" />}
-                            <span className="text-xs font-mono text-slate-700 dark:text-slate-300 truncate">{file.name}</span>
-                            <span className="text-[10px] text-slate-500 shrink-0">{(file.size / 1024 / 1024).toFixed(2)} MB</span>
-                          </div>
-                          <button
-                            onClick={(e) => { e.stopPropagation(); removeFile(idx); }}
-                            className="p-1.5 text-slate-400 hover:text-rose-500 rounded-md hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors"
-                          >
-                            <X size={14} />
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                <div className="mt-8 pt-6 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-6 relative z-10">
-                  <label className="flex items-center gap-3 cursor-pointer group w-full sm:w-auto">
-                    <div className="relative flex items-center justify-center shrink-0">
-                      <input
-                        type="checkbox"
-                        checked={useGoogleSearch}
-                        onChange={(e) => setUseGoogleSearch(e.target.checked)}
-                        className="peer sr-only"
-                      />
-                      <div className="w-10 h-6 bg-slate-300 dark:bg-slate-700 border border-slate-400 dark:border-slate-600 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:bg-cyan-600 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all"></div>
-                    </div>
-                    <div className="flex flex-col">
-                      <span className="text-[10px] font-bold uppercase tracking-widest text-slate-700 dark:text-slate-300">Ground with Web Search</span>
-                      <span className="text-[10px] font-mono text-slate-500 hidden sm:block">Enhances logic parameters</span>
-                    </div>
-                  </label>
-
-                  <button
-                    onClick={startExtraction}
-                    disabled={files.length === 0 || isProcessing}
-                    className="w-full sm:w-auto h-10 px-6 bg-cyan-600/90 hover:bg-cyan-500 rounded-lg flex items-center justify-center gap-2 text-xs font-bold uppercase tracking-widest text-white shadow-[0_0_20px_rgba(6,182,212,0.3)] disabled:opacity-50 disabled:shadow-none disabled:cursor-not-allowed transition-all"
-                  >
-                    {isProcessing ? (
-                      <>
-                        <Loader2 size={16} className="animate-spin" />
-                        Analyzing...
-                      </>
-                    ) : (
-                      <>
-                        <SearchCheck size={16} />
-                        Execute Scan
-                      </>
-                    )}
-                  </button>
-                </div>
-              </div>
-            </motion.div>
-          ) : (
+          ) : appView === 'create' && results ? (
             <motion.div
               key="results"
               initial={{ opacity: 0 }}
@@ -549,38 +580,31 @@ export default function App() {
               className="flex flex-col gap-6"
             >
               {isDashboardView ? (
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm">
-                    <button
-                      onClick={() => {
-                        setReviewFilterMode('all');
-                        setIsDashboardView(false);
-                      }}
-                      className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold uppercase tracking-wider text-xs rounded-lg transition-colors flex items-center gap-2"
-                    >
-                      <ChevronLeft size={16} />
-                      Back to Exam / Question Review
-                    </button>
-                    <span className="text-xs font-mono font-bold text-slate-500 uppercase">
-                      {currentTestTitle || 'Mock Examination'}
-                    </span>
-                  </div>
-
-                  <AnalyticsDashboard
-                    results={results}
-                    attempts={attempts}
-                    timeSpentSeconds={timeSpent}
-                    testHistory={testHistory}
-                    onReviewMiskakes={() => {
-                      setReviewFilterMode('mistakes');
-                      setIsDashboardView(false);
-                    }}
-                    onReviewMistakes={() => {
-                      setReviewFilterMode('mistakes');
-                      setIsDashboardView(false);
-                    }}
-                  />
-                </div>
+                <AnalyticsDashboard
+                  results={results}
+                  attempts={attempts}
+                  timeSpentSeconds={timeSpent}
+                  testHistory={testHistory}
+                  testTitle={currentTestTitle || 'Competitive Mock Test'}
+                  testCategory="Paper Scanner Mock"
+                  candidateName={user?.displayName || (user?.email ? user.email.split('@')[0] : 'Cadet')}
+                  candidateEmail={user?.email || undefined}
+                  onBackToExam={() => setIsDashboardView(false)}
+                  onReviewMistakes={() => {
+                    setReviewFilterMode('mistakes');
+                    setIsDashboardView(false);
+                  }}
+                  onReviewAll={() => {
+                    setReviewFilterMode('all');
+                    setIsDashboardView(false);
+                  }}
+                  onSelectQuestion={(idx) => {
+                    setTargetQuestionIndex(idx);
+                    setReviewFilterMode('all');
+                    setIsDashboardView(false);
+                  }}
+                  onRetakeTest={handleRetakeExam}
+                />
               ) : (
                 <ExamInterface
                   questions={results}
@@ -593,6 +617,7 @@ export default function App() {
                   onSubmitTest={handleSubmitExam}
                   isSubmitted={isExamSubmitted}
                   initialReviewFilter={reviewFilterMode}
+                  initialQuestionIndex={targetQuestionIndex}
                   onViewAnalytics={() => setIsDashboardView(true)}
                   onSaveToLibrary={user ? handleSaveTest : undefined}
                   isSaving={isSaving}
@@ -600,20 +625,76 @@ export default function App() {
                   onExportJSON={exportJSON}
                   onReset={resetAll}
                   userLoggedIn={!!user}
+                  candidateName={user?.displayName || (user?.email ? user.email.split('@')[0] : 'Cadet')}
+                  candidateEmail={user?.email || undefined}
                 />
               )}
+            </motion.div>
+          ) : appView === 'create' && !results ? (
+            <motion.div
+              key="upload"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -10 }}
+              className="w-full"
+            >
+              <PaperScannerView
+                files={files}
+                onFilesChange={setFiles}
+                useGoogleSearch={useGoogleSearch}
+                onToggleSearch={setUseGoogleSearch}
+                isProcessing={isProcessing}
+                onStartExtraction={startExtraction}
+                scanProgress={scanProgress}
+                onStopEarly={handleStopScanningEarly}
+                error={error}
+                onClearError={() => setError(null)}
+              />
+            </motion.div>
+          ) : (
+            <motion.div
+              key="home"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -10 }}
+              className="w-full"
+            >
+              <HomePage
+                user={user}
+                onNavigateScanner={() => setAppView('create')}
+                onNavigateNotes={() => setAppView('notes')}
+                onNavigateLibrary={() => setAppView('library')}
+                onNavigateProfile={() => setAppView('profile')}
+                onStartSampleTest={handleStartSampleTest}
+                onLoadSavedTest={loadTest}
+                activeTestSession={activeTestSession}
+                onResumeActiveTest={() => {
+                  setAppView('create');
+                  setIsDashboardView(false);
+                }}
+              />
             </motion.div>
           )}
         </AnimatePresence>
       </main>
 
       {/* Mobile Bottom Navigation Bar */}
-      <nav className="sm:hidden fixed bottom-0 left-0 right-0 z-50 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 py-1.5 px-3 flex items-center justify-around shadow-lg">
+      <nav className="sm:hidden fixed bottom-0 left-0 right-0 z-50 bg-[#050C1F]/95 backdrop-blur-md border-t border-[#16233B] py-1.5 px-3 flex items-center justify-around shadow-lg">
+        <button
+          onClick={() => setAppView('home')}
+          className={cn(
+            "flex flex-col items-center gap-1 py-1 px-3 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-colors",
+            appView === 'home' ? "text-cyan-400 font-extrabold" : "text-slate-400 hover:text-white"
+          )}
+        >
+          <Home size={18} />
+          <span>Home</span>
+        </button>
         <button
           onClick={() => setAppView('create')}
           className={cn(
             "flex flex-col items-center gap-1 py-1 px-3 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-colors",
-            appView === 'create' ? "text-cyan-600 dark:text-cyan-400 font-extrabold" : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
+            appView === 'create' ? "text-cyan-400 font-extrabold" : "text-slate-400 hover:text-white"
           )}
         >
           <FileUp size={18} />
@@ -623,7 +704,7 @@ export default function App() {
           onClick={() => setAppView('notes')}
           className={cn(
             "flex flex-col items-center gap-1 py-1 px-3 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-colors",
-            appView === 'notes' ? "text-indigo-600 dark:text-indigo-400 font-extrabold" : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
+            appView === 'notes' ? "text-[#C084FC] font-extrabold" : "text-slate-400 hover:text-white"
           )}
         >
           <BrainCircuit size={18} />
@@ -635,7 +716,7 @@ export default function App() {
               onClick={() => setAppView('library')}
               className={cn(
                 "flex flex-col items-center gap-1 py-1 px-3 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-colors",
-                appView === 'library' ? "text-cyan-600 dark:text-cyan-400 font-extrabold" : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                appView === 'library' ? "text-cyan-400 font-extrabold" : "text-slate-400 hover:text-white"
               )}
             >
               <Library size={18} />
@@ -645,10 +726,10 @@ export default function App() {
               onClick={() => setAppView('profile')}
               className={cn(
                 "flex flex-col items-center gap-1 py-1 px-3 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-colors",
-                appView === 'profile' ? "text-amber-600 dark:text-amber-400 font-extrabold" : "text-slate-500 hover:text-slate-900 dark:hover:text-white"
+                appView === 'profile' ? "text-cyan-400 font-extrabold" : "text-slate-400 hover:text-white"
               )}
             >
-              <div className="w-4 h-4 bg-cyan-100 dark:bg-cyan-900/30 rounded-full flex items-center justify-center text-cyan-600 dark:text-cyan-400 text-[8px] font-bold uppercase overflow-hidden shrink-0">
+              <div className="w-4 h-4 bg-cyan-900/40 border border-cyan-400/50 rounded-full flex items-center justify-center text-cyan-300 text-[8px] font-bold uppercase overflow-hidden shrink-0">
                 {user.photoURL ? <img src={user.photoURL} alt="Avatar" className="w-full h-full object-cover" /> : user.displayName?.charAt(0) || 'U'}
               </div>
               <span>Profile</span>
@@ -663,7 +744,7 @@ export default function App() {
                 setError(err.message || 'Login failed');
               }
             }}
-            className="flex flex-col items-center gap-1 py-1 px-3 rounded-lg text-[10px] font-bold uppercase tracking-wider text-cyan-600 dark:text-cyan-400"
+            className="flex flex-col items-center gap-1 py-1 px-3 rounded-lg text-[10px] font-bold uppercase tracking-wider text-cyan-400 hover:text-cyan-300"
           >
             <LogIn size={18} />
             <span>Sign In</span>
@@ -674,548 +755,6 @@ export default function App() {
   );
 }
 
-const LibraryView: React.FC<{ user: User, onLoadTest: (test: SavedTest) => void }> = ({ user, onLoadTest }) => {
-  const [tests, setTests] = useState<SavedTest[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [deletionId, setDeletionId] = useState<string | null>(null);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editingTitle, setEditingTitle] = useState('');
-  const [editingCategory, setEditingCategory] = useState('');
-  const [libraryTab, setLibraryTab] = useState<'paper_scanner' | 'notes_to_mcq'>('paper_scanner');
-  const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
-  const [folderToDelete, setFolderToDelete] = useState<string | null>(null);
-  const [isDeletingFolder, setIsDeletingFolder] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [actionMenuId, setActionMenuId] = useState<string | null>(null);
-  const [isMoving, setIsMoving] = useState(false);
-  const [moveConfirmation, setMoveConfirmation] = useState<{ testIds: string[], targetType: 'paper_scanner' | 'notes_to_mcq' } | null>(null);
-
-  useEffect(() => {
-    const fetchTests = async () => {
-      setIsLoading(true);
-      const results = await getSavedTests(user.uid);
-      setTests(results);
-      setIsLoading(false);
-    };
-    fetchTests();
-  }, [user.uid]);
-
-  const handleDelete = async (testId: string) => {
-    setDeletionId(testId);
-    try {
-      await deleteTest(testId);
-      setTests(prev => prev.filter(t => t.id !== testId));
-    } catch (error) {
-      console.error("Failed to delete test", error);
-    } finally {
-      setDeletionId(null);
-    }
-  };
-
-  const testsWithCategory = React.useMemo(() => {
-    return tests.map(test => {
-      let computedCategory = test.category || 'Mixed / General';
-      if (!test.category && test.questions) {
-        if (test.questions.length > 0 && test.questions[0].subject) {
-          const subjects = Array.from(new Set(test.questions.map((q: any) => q.subject).filter(Boolean)));
-          if (subjects.length === 1) {
-            computedCategory = subjects[0] as string;
-          } else if (subjects.length > 1) {
-            computedCategory = `Mixed (${subjects.length} subjects)`;
-          }
-        }
-      }
-      return { ...test, computedCategory };
-    });
-  }, [tests]);
-
-  const folders = React.useMemo(() => {
-    return Array.from(new Set(testsWithCategory.map(t => t.computedCategory))).sort();
-  }, [testsWithCategory]);
-
-  const handleEditInit = (test: SavedTest) => {
-    setEditingId(test.id);
-    setEditingTitle(test.title);
-    const testWithCategory = testsWithCategory.find(t => t.id === test.id);
-    setEditingCategory(testWithCategory?.computedCategory || 'Mixed / General');
-  };
-
-  const handleEditSave = async (testId: string) => {
-    if (!editingTitle.trim()) return;
-    try {
-      await updateTestTitleAndCategory(testId, editingTitle, editingCategory);
-      setTests(prev => prev.map(t => (t.id === testId ? { ...t, title: editingTitle, category: editingCategory } : t)));
-    } catch (error) {
-      console.error("Failed to update test", error);
-    } finally {
-      setEditingId(null);
-    }
-  };
-
-  const handleDeleteFolder = async () => {
-    if (!folderToDelete) return;
-    setIsDeletingFolder(true);
-    try {
-      const testsToDelete = testsWithCategory.filter(t => t.computedCategory === folderToDelete);
-      await Promise.all(testsToDelete.map(t => deleteTest(t.id)));
-      
-      const idsToDelete = new Set(testsToDelete.map(t => t.id));
-      setTests(prev => prev.filter(t => !idsToDelete.has(t.id)));
-      
-      if (selectedFolder === folderToDelete) {
-        setSelectedFolder(null);
-      }
-    } catch (error) {
-      console.error("Failed to delete folder", error);
-    } finally {
-      setIsDeletingFolder(false);
-      setFolderToDelete(null);
-    }
-  };
-
-  const handleToggleSelect = (testId: string) => {
-    setSelectedIds(prev => {
-      const next = new Set(prev);
-      if (next.has(testId)) next.delete(testId);
-      else next.add(testId);
-      return next;
-    });
-  };
-
-  const handleToggleAll = (testIds: string[]) => {
-    if (selectedIds.size === testIds.length && testIds.length > 0) {
-      setSelectedIds(new Set());
-    } else {
-      setSelectedIds(new Set(testIds));
-    }
-  };
-
-  const handleMove = (testIds: string[], targetType: 'paper_scanner' | 'notes_to_mcq') => {
-    setMoveConfirmation({ testIds, targetType });
-  };
-
-  const executeMove = async () => {
-    if (!moveConfirmation) return;
-    const { testIds, targetType } = moveConfirmation;
-    setIsMoving(true);
-    try {
-      await updateMultipleTestTypes(testIds, targetType);
-      setTests(prev => prev.map(t => testIds.includes(t.id) ? { ...t, testType: targetType } : t));
-      setSelectedIds(new Set());
-      setActionMenuId(null);
-      setMoveConfirmation(null);
-    } catch (error) {
-      console.error("Failed to move test(s)", error);
-    } finally {
-      setIsMoving(false);
-    }
-  };
-
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, y: -10 }}
-      className="max-w-6xl mx-auto"
-    >
-      <div className="mb-8 p-6 bg-white dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm backdrop-blur-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl md:text-2xl font-bold text-slate-900 dark:text-white uppercase tracking-tight">Test Library</h2>
-          <p className="text-xs font-mono text-slate-500 mt-1">Found {tests.length} saved records.</p>
-        </div>
-      </div>
-
-      {isLoading ? (
-        <div className="flex flex-col items-center justify-center p-12 text-cyan-500">
-          <Loader2 size={32} className="animate-spin mb-4" />
-          <p className="text-xs font-bold uppercase tracking-widest text-slate-500 dark:text-slate-400">Loading Databanks...</p>
-        </div>
-      ) : tests.length === 0 ? (
-        <div className="text-center p-12 bg-white dark:bg-[#0A0B0E] border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm">
-          <Library size={48} className="mx-auto text-slate-400 dark:text-slate-700 mb-4" />
-          <h3 className="text-slate-700 dark:text-slate-300 font-bold uppercase tracking-widest text-sm mb-2">Library is Empty</h3>
-          <p className="text-slate-500 text-xs font-mono">You haven't saved any tests yet. Generate a test and click "Save to Library".</p>
-        </div>
-      ) : (
-        <div className="flex flex-col lg:flex-row gap-6 lg:gap-8">
-          {/* Folders Sidebar */}
-          <div className="w-full lg:w-72 shrink-0">
-            <div className="bg-white dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm p-4 lg:sticky lg:top-6">
-              <h3 className="text-xs font-bold uppercase tracking-widest text-slate-500 mb-3 ml-2">Subject Folders</h3>
-              <div className="space-y-1">
-                <button 
-                  onClick={() => setSelectedFolder(null)}
-                  className={cn(
-                    "w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm transition-colors",
-                    selectedFolder === null 
-                      ? "bg-cyan-50 dark:bg-cyan-500/10 text-cyan-700 dark:text-cyan-400 font-bold" 
-                      : "text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800"
-                  )}
-                >
-                  <span className="flex items-center gap-2"><Folder size={16} /> All Tests</span>
-                  <span className="text-xs py-0.5 px-2 bg-slate-100 dark:bg-slate-800 rounded-full">{testsWithCategory.length}</span>
-                </button>
-                {folders.map(folder => {
-                  const count = testsWithCategory.filter(t => t.computedCategory === folder).length;
-                  return (
-                    <div 
-                      key={folder}
-                      className={cn(
-                        "w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm transition-colors group cursor-pointer",
-                        selectedFolder === folder
-                          ? "bg-cyan-50 dark:bg-cyan-500/10 text-cyan-700 dark:text-cyan-400 font-bold" 
-                          : "text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800"
-                      )}
-                      onClick={() => setSelectedFolder(folder)}
-                    >
-                      <div className="flex items-center gap-2 truncate max-w-[150px] flex-1">
-                        <FolderOpen size={16} className="shrink-0" /> <span className="truncate">{folder}</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className={cn("text-xs py-0.5 px-2 bg-slate-100 dark:bg-slate-800 rounded-full shrink-0", "group-hover:hidden")}>{count}</span>
-                        <button 
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setFolderToDelete(folder);
-                          }}
-                          className="hidden group-hover:flex items-center justify-center text-rose-500 hover:text-rose-700 p-1 rounded-md hover:bg-rose-50 dark:hover:bg-rose-500/10"
-                          title="Delete Subject Folder"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex-1 space-y-12">
-            {(() => {
-               const renderTable = (tableTests: (SavedTest & { computedCategory: string })[], title: string, emptyMessage: string) => {
-                const allSelected = tableTests.length > 0 && tableTests.every(t => selectedIds.has(t.id));
-                const someSelected = tableTests.some(t => selectedIds.has(t.id));
-                
-                return (
-                 <div className="space-y-4">
-                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                     <h3 className="text-lg md:text-xl font-bold text-slate-800 dark:text-slate-200 uppercase tracking-tight flex items-center gap-2">
-                       {title}
-                       {someSelected && (
-                         <span className="text-xs px-2 py-0.5 bg-cyan-100 dark:bg-cyan-900/40 text-cyan-700 dark:text-cyan-400 rounded-full">
-                           {tableTests.filter(t => selectedIds.has(t.id)).length} selected
-                         </span>
-                       )}
-                     </h3>
-                     
-                     {someSelected && (
-                       <div className="flex items-center gap-2 bg-slate-100 dark:bg-slate-800 p-1.5 rounded-lg border border-slate-200 dark:border-slate-700">
-                         <span className="text-xs font-bold uppercase tracking-widest text-slate-500 px-2">Bulk Move:</span>
-                         <button
-                           onClick={() => handleMove(tableTests.filter(t => selectedIds.has(t.id)).map(t => t.id), 'paper_scanner')}
-                           disabled={isMoving}
-                           className="px-3 py-1.5 bg-white dark:bg-slate-900 shadow-sm border border-slate-200 dark:border-slate-700 hover:border-cyan-300 dark:hover:border-cyan-600 rounded text-xs font-bold uppercase tracking-widest text-slate-600 dark:text-slate-300 transition-colors"
-                         >
-                           To Paper Scanner
-                         </button>
-                         <button
-                           onClick={() => handleMove(tableTests.filter(t => selectedIds.has(t.id)).map(t => t.id), 'notes_to_mcq')}
-                           disabled={isMoving}
-                           className="px-3 py-1.5 bg-white dark:bg-slate-900 shadow-sm border border-slate-200 dark:border-slate-700 hover:border-cyan-300 dark:hover:border-cyan-600 rounded text-xs font-bold uppercase tracking-widest text-slate-600 dark:text-slate-300 transition-colors"
-                         >
-                           To Notes to MCQ
-                         </button>
-                       </div>
-                     )}
-                   </div>
-
-                   {tableTests.length === 0 ? (
-                     <div className="text-center p-8 bg-white dark:bg-[#0A0B0E] border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm">
-                       <p className="text-slate-500 text-sm font-mono">{emptyMessage}</p>
-                     </div>
-                   ) : (
-                     <div className="overflow-x-auto bg-white dark:bg-[#0A0B0E] border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm">
-                       <table className="w-full text-left border-collapse">
-                         <thead>
-                           <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50">
-                             <th className="p-4 w-12 text-center">
-                               <button 
-                                 onClick={() => handleToggleAll(tableTests.map(t => t.id))}
-                                 className={cn(
-                                   "w-5 h-5 rounded border flex items-center justify-center transition-colors",
-                                   allSelected 
-                                     ? "bg-cyan-500 border-cyan-500 text-white" 
-                                     : "bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600"
-                                 )}
-                               >
-                                 {allSelected && <Check size={14} strokeWidth={3} />}
-                               </button>
-                             </th>
-                             <th className="p-4 text-xs font-bold uppercase tracking-widest text-slate-600 dark:text-slate-400">Test Name</th>
-                             <th className="p-4 text-xs font-bold uppercase tracking-widest text-slate-600 dark:text-slate-400 hidden sm:table-cell">Category</th>
-                             <th className="p-4 text-xs font-bold uppercase tracking-widest text-slate-600 dark:text-slate-400">Date Created</th>
-                             <th className="p-4 text-xs font-bold uppercase tracking-widest text-slate-600 dark:text-slate-400 text-center">Questions</th>
-                             <th className="p-4 text-xs font-bold uppercase tracking-widest text-slate-600 dark:text-slate-400 text-right">Actions</th>
-                           </tr>
-                         </thead>
-                         <tbody className="divide-y divide-slate-100 dark:divide-slate-800/50">
-                          {tableTests.map(test => {
-                            const dateStr = test.createdAt ? new Date(test.createdAt.seconds * 1000).toLocaleDateString() : 'Unknown';
-                            const numQuestions = test.questions ? test.questions.length : 0;
-
-                            return (
-                              <tr key={test.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/20 transition-colors group">
-                                <td className="p-4 text-center">
-                                  <button
-                                    onClick={() => handleToggleSelect(test.id)}
-                                    className={cn(
-                                      "w-5 h-5 rounded border flex items-center justify-center transition-colors",
-                                      selectedIds.has(test.id)
-                                        ? "bg-cyan-500 border-cyan-500 text-white" 
-                                        : "bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600"
-                                    )}
-                                  >
-                                    {selectedIds.has(test.id) && <Check size={14} strokeWidth={3} />}
-                                  </button>
-                                </td>
-                                <td className="p-4">
-                                  {editingId === test.id ? (
-                                    <div className="flex items-center gap-2">
-                                      <input 
-                                        value={editingTitle}
-                                        onChange={(e) => setEditingTitle(e.target.value)}
-                                        onKeyDown={(e) => e.key === 'Enter' && handleEditSave(test.id)}
-                                        className="bg-white dark:bg-slate-900 border border-cyan-300 dark:border-cyan-500/50 rounded-md px-2 py-1 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-cyan-500 w-full max-w-[150px] sm:max-w-[200px]"
-                                        autoFocus
-                                        placeholder="Test Name"
-                                      />
-                                      <button onClick={() => handleEditSave(test.id)} className="text-emerald-500 hover:text-emerald-400 shrink-0"><Check size={16} /></button>
-                                      <button onClick={() => setEditingId(null)} className="text-slate-400 hover:text-slate-500 dark:hover:text-slate-300 shrink-0"><X size={16} /></button>
-                                    </div>
-                                  ) : (
-                                    <div className="flex items-center gap-2">
-                                      <BookOpenCheck size={16} className="text-cyan-600 dark:text-cyan-500 hidden sm:block shrink-0" />
-                                      <span className="font-semibold text-slate-900 dark:text-white truncate max-w-[150px] sm:max-w-[250px]" title={test.title}>
-                                        {test.title}
-                                      </span>
-                                    </div>
-                                  )}
-                                </td>
-                                <td className="p-4 hidden sm:table-cell">
-                                  {editingId === test.id ? (
-                                    <input 
-                                      value={editingCategory}
-                                      onChange={(e) => setEditingCategory(e.target.value)}
-                                      onKeyDown={(e) => e.key === 'Enter' && handleEditSave(test.id)}
-                                      className="bg-white dark:bg-slate-900 border border-cyan-300 dark:border-cyan-500/50 rounded-md px-2 py-1 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-cyan-500 w-full max-w-[150px]"
-                                      placeholder="Category"
-                                    />
-                                  ) : (
-                                    <span className="inline-flex items-center px-2 py-1 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-600 dark:text-slate-300 uppercase tracking-widest whitespace-nowrap">
-                                      {test.computedCategory}
-                                    </span>
-                                  )}
-                                </td>
-                                <td className="p-4 text-xs font-mono text-slate-500 whitespace-nowrap">
-                                  {dateStr}
-                                </td>
-                                <td className="p-4 indent-4">
-                                  <div className="flex items-center gap-2 justify-center">
-                                     <div className="w-5 h-5 bg-cyan-50 dark:bg-cyan-500/10 rounded flex items-center justify-center border border-cyan-100 dark:border-cyan-500/20">
-                                       <CheckCircle2 size={10} className="text-cyan-600 dark:text-cyan-400" />
-                                     </div>
-                                     <span className="text-xs font-bold text-slate-700 dark:text-slate-300">{numQuestions}</span>
-                                  </div>
-                                </td>
-                                <td className="p-4 flex items-center justify-end gap-2">
-                                  <button
-                                    onClick={() => onLoadTest(test)}
-                                    className="px-3 py-1.5 bg-cyan-50 dark:bg-cyan-500/10 text-cyan-700 dark:text-cyan-400 hover:bg-cyan-100 dark:hover:bg-cyan-500/20 hover:text-cyan-800 dark:hover:text-cyan-300 rounded border border-cyan-200 dark:border-cyan-500/20 text-[10px] font-bold uppercase tracking-widest transition-colors flex items-center gap-1.5 whitespace-nowrap"
-                                  >
-                                    <Play size={12} /> <span className="hidden sm:inline">Retake</span>
-                                  </button>
-                                  <button
-                                    onClick={() => handleEditInit(test)}
-                                    className="p-1.5 text-slate-400 hover:text-cyan-600 dark:hover:text-cyan-400 hover:bg-cyan-50 dark:hover:bg-cyan-500/10 rounded transition-colors"
-                                    title="Edit Name"
-                                  >
-                                     <Edit2 size={14} />
-                                  </button>
-                                  <button 
-                                    onClick={() => handleDelete(test.id)}
-                                    disabled={deletionId === test.id}
-                                    className="p-1.5 text-slate-400 hover:text-rose-500 dark:hover:text-red-400 hover:bg-rose-50 dark:hover:bg-red-500/10 rounded transition-colors"
-                                    title="Delete Test"
-                                  >
-                                    {deletionId === test.id ? <Loader2 size={14} className="animate-spin text-rose-500" /> : <Trash2 size={14} />}
-                                  </button>
-                                  <div className="relative">
-                                    <button
-                                      onClick={() => setActionMenuId(actionMenuId === test.id ? null : test.id)}
-                                      className="p-1.5 text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded transition-colors ml-1"
-                                      title="More actions"
-                                    >
-                                      <MoreHorizontal size={14} />
-                                    </button>
-                                    {actionMenuId === test.id && (
-                                      <div className="absolute right-0 top-full mt-1 w-48 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl rounded-xl z-20 py-1">
-                                        <div className="px-3 py-2 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50">
-                                          <p className="text-[10px] font-bold uppercase tracking-widest text-slate-500 flex items-center gap-1"><MoveRight size={12} /> Move To</p>
-                                        </div>
-                                        <button
-                                          onClick={() => { handleMove([test.id], 'paper_scanner'); }}
-                                          className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-cyan-50 dark:hover:bg-cyan-900/20 hover:text-cyan-700 dark:hover:text-cyan-400 flex items-center justify-between"
-                                        >
-                                          Paper Scanner
-                                          {(test.testType === 'paper_scanner' || !test.testType) && <Check size={12} />}
-                                        </button>
-                                        <button
-                                          onClick={() => { handleMove([test.id], 'notes_to_mcq'); }}
-                                          className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 hover:text-indigo-700 dark:hover:text-indigo-400 flex items-center justify-between"
-                                        >
-                                          Notes to MCQ
-                                          {test.testType === 'notes_to_mcq' && <Check size={12} />}
-                                        </button>
-                                      </div>
-                                    )}
-                                  </div>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
-              );
-             };
-
-             const displayTests = selectedFolder 
-               ? testsWithCategory.filter(t => t.computedCategory === selectedFolder)
-               : testsWithCategory;
-
-             const paperScannerTests = displayTests.filter(t => t.testType === 'paper_scanner' || !t.testType);
-             const notesTests = displayTests.filter(t => t.testType === 'notes_to_mcq');
-
-             return (
-               <div className="space-y-6">
-                 {/* Tabs */}
-                 <div className="flex p-1 bg-slate-100 dark:bg-slate-800/50 rounded-lg w-full max-w-md mx-auto sm:mx-0">
-                   <button
-                     onClick={() => setLibraryTab('paper_scanner')}
-                     className={cn(
-                       "flex-1 py-2 px-4 text-sm font-bold uppercase tracking-widest rounded-md transition-colors",
-                       libraryTab === 'paper_scanner'
-                         ? "bg-white dark:bg-slate-700 text-cyan-600 dark:text-cyan-400 shadow-sm"
-                         : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300 hover:bg-slate-200/50 dark:hover:bg-slate-800"
-                     )}
-                   >
-                     Paper Scanner
-                   </button>
-                   <button
-                     onClick={() => setLibraryTab('notes_to_mcq')}
-                     className={cn(
-                       "flex-1 py-2 px-4 text-sm font-bold uppercase tracking-widest rounded-md transition-colors",
-                       libraryTab === 'notes_to_mcq'
-                         ? "bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-400 shadow-sm"
-                         : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-300 hover:bg-slate-200/50 dark:hover:bg-slate-800"
-                     )}
-                   >
-                     Notes to MCQ
-                   </button>
-                 </div>
-
-                 {/* Content */}
-                 <div>
-                   {libraryTab === 'paper_scanner' && renderTable(paperScannerTests, "Paper Scanner Tests", selectedFolder ? `No paper scanner tests found in ${selectedFolder}.` : "No tests created from uploaded question papers yet.")}
-                   {libraryTab === 'notes_to_mcq' && renderTable(notesTests, "Notes to MCQ Tests", selectedFolder ? `No notes to MCQ tests found in ${selectedFolder}.` : "No AI-generated quizzes created from study notes yet.")}
-                 </div>
-               </div>
-             );
-          })()}
-          </div>
-        </div>
-      )}
-
-      {/* Move Confirmation Modal */}
-      {moveConfirmation && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
-          <motion.div 
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl w-full max-w-sm overflow-hidden"
-          >
-            <div className="p-6">
-              <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-2">Move Tests</h3>
-              <p className="text-sm text-slate-600 dark:text-slate-400 mb-6">
-                Are you sure you want to move {moveConfirmation.testIds.length} test(s) to 
-                <span className="font-bold text-slate-800 dark:text-slate-200 ml-1">
-                  {moveConfirmation.targetType === 'paper_scanner' ? 'Paper Scanner Tests' : 'Notes to MCQ Tests'}
-                </span>?
-              </p>
-              
-              <div className="flex items-center justify-end gap-3">
-                <button
-                  onClick={() => setMoveConfirmation(null)}
-                  disabled={isMoving}
-                  className="px-4 py-2 text-sm font-bold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={executeMove}
-                  disabled={isMoving}
-                  className="flex items-center gap-2 px-4 py-2 bg-cyan-500 hover:bg-cyan-600 text-white text-sm font-bold rounded-lg transition-colors disabled:opacity-50"
-                >
-                  {isMoving ? <Loader2 size={16} className="animate-spin" /> : null}
-                  Confirm
-                </button>
-              </div>
-            </div>
-          </motion.div>
-        </div>
-      )}
-
-      {/* Folder Delete Confirmation Modal */}
-      {folderToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
-          <motion.div 
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-xl w-full max-w-sm overflow-hidden"
-          >
-            <div className="p-6">
-              <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-2">Delete Subject Folder</h3>
-              <p className="text-sm text-slate-600 dark:text-slate-400 mb-6">
-                Are you sure you want to delete this subject folder? This action cannot be undone.
-              </p>
-              
-              <div className="flex items-center justify-end gap-3">
-                <button
-                  onClick={() => setFolderToDelete(null)}
-                  disabled={isDeletingFolder}
-                  className="px-4 py-2 text-sm font-bold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-lg transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleDeleteFolder}
-                  disabled={isDeletingFolder}
-                  className="flex items-center gap-2 px-4 py-2 bg-rose-500 hover:bg-rose-600 text-white text-sm font-bold rounded-lg transition-colors disabled:opacity-50"
-                >
-                  {isDeletingFolder ? <Loader2 size={16} className="animate-spin" /> : null}
-                  Delete
-                </button>
-              </div>
-            </div>
-          </motion.div>
-        </div>
-      )}
-    </motion.div>
-  );
-}
 
 const QuestionCard = React.memo<{
   question: ExtractedQuestion;

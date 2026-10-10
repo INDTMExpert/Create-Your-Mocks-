@@ -1,5 +1,23 @@
-import React, { useState, useRef } from 'react';
-import { FileUp, BookOpenCheck, Loader2, AlertTriangle, FileText, Image as ImageIcon, X, CheckCircle2, ChevronDown, ChevronLeft, Save, BrainCircuit, Download } from 'lucide-react';
+import React, { useState, useRef, DragEvent, ChangeEvent } from 'react';
+import { 
+  FileUp, 
+  BookOpenCheck, 
+  Loader2, 
+  AlertTriangle, 
+  FileText, 
+  Image as ImageIcon, 
+  X, 
+  Check,
+  CheckCircle2, 
+  ChevronDown, 
+  ChevronLeft, 
+  Save, 
+  BrainCircuit, 
+  Download,
+  Globe,
+  Plus,
+  Sparkles
+} from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ExtractedQuestion } from '../types';
 import { processNotesForMCQ } from '../geminiNotes';
@@ -8,11 +26,13 @@ import { auth, saveTest, saveTestAttempt } from '../firebase';
 import { isOptionCorrect } from '../App';
 import { ExamInterface } from './ExamInterface';
 import { AnalyticsDashboard } from './AnalyticsDashboard';
+import { NotesHero } from './NotesHero';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 export function NotesToMcqGenerator() {
   const [files, setFiles] = useState<File[]>([]);
+  const [isDragging, setIsDragging] = useState(false);
   const [useGoogleSearch, setUseGoogleSearch] = useState<boolean>(true);
   const [questionCount, setQuestionCount] = useState<number>(10);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
@@ -94,25 +114,52 @@ export function NotesToMcqGenerator() {
     }
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files.length > 0) {
-      const newFiles = Array.from(e.target.files);
-      const validFiles = newFiles.filter(f => f.type.startsWith('image/') || f.type === 'application/pdf');
-      
-      let errorMsg: string | null = null;
-      if (validFiles.length !== newFiles.length) {
-        errorMsg = 'Only PDF and Image files are currently supported.';
-      }
-      
-      setFiles(prev => {
-        const combined = [...prev, ...validFiles];
-        if (combined.length > 5) {
-           errorMsg = errorMsg ? `${errorMsg} Maximum of 5 files allowed; extra files were ignored.` : 'Maximum of 5 files allowed; extra files were ignored.';
-        }
+  const handleDragOver = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isProcessing) {
+      setIsDragging(true);
+    }
+  };
+
+  const handleDragLeave = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+  };
+
+  const validateAndAddFiles = (incomingFiles: FileList | File[]) => {
+    const list = Array.from(incomingFiles);
+    const valid = list.filter(
+      (f) => f.type.includes('image/') || f.type === 'application/pdf'
+    );
+    if (valid.length < list.length) {
+      setError("Some files were skipped. Only PDFs and images (PNG, JPG, WebP) under 10MB are supported.");
+    }
+    setFiles((prev) => {
+      const combined = [...prev, ...valid];
+      if (combined.length > 5) {
+        setError("Maximum of 5 files allowed for Notes to MCQ.");
         return combined.slice(0, 5);
-      });
-      
-      setError(errorMsg);
+      }
+      return combined;
+    });
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    if (isProcessing) return;
+
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      validateAndAddFiles(e.dataTransfer.files);
+    }
+  };
+
+  const handleFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files.length > 0) {
+      validateAndAddFiles(e.target.files);
       if (fileInputRef.current) {
         fileInputRef.current.value = '';
       }
@@ -156,8 +203,11 @@ export function NotesToMcqGenerator() {
           if (data.currentTestTitle) setCurrentTestTitle(data.currentTestTitle);
           if (data.currentTestId) setCurrentTestId(data.currentTestId);
           if (data.attempts) setAttempts(data.attempts);
-          if (typeof data.isExamSubmitted === 'boolean') setIsExamSubmitted(data.isExamSubmitted);
-          if (typeof data.isDashboardView === 'boolean') setIsDashboardView(data.isDashboardView);
+          if (typeof data.isExamSubmitted === 'boolean') {
+            setIsExamSubmitted(data.isExamSubmitted);
+            // Unfinished quiz must never auto-open analytics; analytics appears only after valid completion
+            setIsDashboardView(data.isExamSubmitted ? (typeof data.isDashboardView === 'boolean' ? data.isDashboardView : true) : false);
+          }
           if (typeof data.timeSpent === 'number') setTimeSpent(data.timeSpent);
         }
       }
@@ -248,134 +298,307 @@ export function NotesToMcqGenerator() {
     <div className="w-full flex flex-col gap-6" key="notes-view">
       {!results && !isProcessing && (
         <motion.div
-          initial={{ opacity: 0, y: 20 }}
+          initial={{ opacity: 0, y: 15 }}
           animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -20 }}
-          className="max-w-3xl mx-auto w-full"
+          exit={{ opacity: 0, y: -15 }}
+          className="w-full max-w-6xl mx-auto px-4 sm:px-6 py-4"
         >
-          <div className="text-center mb-8">
-            <h2 className="text-2xl md:text-3xl font-bold tracking-tight text-slate-900 dark:text-white mb-2 uppercase flex justify-center items-center gap-3">
-              <BrainCircuit className="text-indigo-500 w-8 h-8" />
-              Notes to MCQ Generator
-            </h2>
-            <p className="text-sm text-slate-500 dark:text-slate-400 uppercase tracking-widest max-w-xl mx-auto">
-              Upload your study notes, chapters, or handwritten notes and generate exam-style MCQs
-            </p>
-          </div>
+          {/* Top Hero Section matching referenced design */}
+          <NotesHero />
 
-          <div className="bg-white dark:bg-slate-900/50 rounded-xl border border-slate-200 dark:border-slate-800 p-6 md:p-8 shadow-sm relative overflow-hidden group">
-            <div
-              className="border border-dashed border-indigo-300 dark:border-indigo-700/50 bg-indigo-50/50 dark:bg-slate-950 rounded-xl p-8 text-center hover:bg-indigo-50 dark:hover:bg-slate-800/80 hover:border-indigo-400 dark:hover:border-indigo-500/50 transition-colors cursor-pointer group/drop relative z-10"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <div className="w-16 h-16 bg-indigo-100 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/20 text-indigo-600 dark:text-indigo-400 rounded-lg flex items-center justify-center mx-auto mb-4 group-hover/drop:scale-105 transition-transform group-hover/drop:shadow-[0_0_15px_rgba(99,102,241,0.3)]">
-                <FileUp size={28} />
+          {/* Error notification banner */}
+          {error && (
+            <div className="mb-6 p-4 rounded-xl bg-rose-950/80 border border-rose-800/80 text-rose-200 text-xs sm:text-sm flex items-start justify-between gap-3 shadow-lg">
+              <div className="flex items-center gap-2.5">
+                <AlertTriangle size={18} className="text-rose-400 shrink-0" />
+                <span>{error}</span>
               </div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-1 uppercase tracking-widest">Select Study Material</h3>
-              <p className="text-[10px] text-slate-500 mb-4 font-mono">SUPPORTED: PDF, JPG, PNG (Max 5 files)</p>
+              <button
+                type="button"
+                onClick={() => setError(null)}
+                className="p-1 hover:bg-rose-900 rounded text-rose-300 hover:text-white transition-colors"
+              >
+                <X size={16} />
+              </button>
+            </div>
+          )}
+
+          {/* Main 2-Column Section (~2:1 grid on desktop) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch mb-6">
+            {/* Left Column: Expansive Upload Dropzone (8 cols on lg) */}
+            <div className="lg:col-span-8 bg-[#0B0A1F] rounded-2xl border border-[#1E1938] p-6 sm:p-8 flex flex-col justify-between shadow-xl relative overflow-hidden group">
+              {/* Ambient subtle glow */}
+              <div className="absolute top-0 right-0 w-80 h-80 bg-purple-500/5 rounded-full blur-3xl pointer-events-none" />
+
+              {/* Hidden File Input */}
               <input
                 type="file"
                 multiple
-                accept="application/pdf,image/*"
+                accept="application/pdf,image/png,image/jpeg,image/webp"
                 className="hidden"
                 ref={fileInputRef}
-                onChange={handleFileChange}
+                onChange={handleFileInputChange}
               />
-              <button className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 px-4 py-2 rounded-lg text-xs font-bold uppercase tracking-widest hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors shadow-sm">
-                Browse Files
-              </button>
+
+              {/* Dropzone Container */}
+              <div
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
+                onClick={() => fileInputRef.current?.click()}
+                className={`relative rounded-xl border-2 border-dashed transition-all duration-200 cursor-pointer p-8 sm:p-12 flex flex-col items-center justify-center text-center ${
+                  isDragging
+                    ? 'border-[#A855F7] bg-purple-950/25 shadow-[0_0_25px_rgba(168,85,247,0.25)]'
+                    : 'border-[#2D1B54] hover:border-purple-400/70 bg-[#100C2A]/60 hover:bg-[#150F38]/80'
+                }`}
+              >
+                {/* Glowing Upload Icon Box */}
+                <div className="w-14 h-14 rounded-xl bg-purple-500/10 border border-purple-400/40 text-[#C084FC] flex items-center justify-center mb-4 shadow-[0_0_20px_rgba(168,85,247,0.25)] group-hover:scale-105 transition-transform">
+                  <FileUp size={28} />
+                </div>
+
+                {/* Drag & drop prompt */}
+                <h3 className="text-base sm:text-lg font-bold text-white mb-1">
+                  Drag & drop your study notes here
+                </h3>
+                <p className="text-xs text-[#94A3B8] mb-5">
+                  or click to browse
+                </p>
+
+                {/* Gradient Browse Button */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    fileInputRef.current?.click();
+                  }}
+                  className="px-8 py-2.5 rounded-xl bg-gradient-to-r from-[#7C3AED] to-[#4F46E5] hover:from-[#6D28D9] hover:to-[#4338CA] text-white font-bold text-xs uppercase tracking-wider shadow-[0_0_20px_rgba(124,58,237,0.35)] transition-all transform hover:scale-[1.02] active:scale-[0.98] mb-4"
+                >
+                  Browse Files
+                </button>
+
+                {/* Format description */}
+                <span className="text-[11px] text-[#64748B] font-mono">
+                  Supported: PDF, JPG, PNG (Max 5 files, 10MB)
+                </span>
+              </div>
+
+              {/* Selected Files List (When files are added) */}
+              {files.length > 0 && (
+                <div className="mt-5 pt-4 border-t border-[#1E1938]">
+                  <div className="flex items-center justify-between mb-3">
+                    <span className="text-xs font-mono font-bold tracking-wider text-[#94A3B8] uppercase">
+                      Selected Material ({files.length} {files.length === 1 ? 'file' : 'files'})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="text-xs text-[#C084FC] hover:underline flex items-center gap-1 font-semibold"
+                    >
+                      <Plus size={14} /> Add More
+                    </button>
+                  </div>
+
+                  <div className="max-h-44 overflow-y-auto space-y-2 pr-1">
+                    {files.map((file, idx) => (
+                      <div
+                        key={`${file.name}-${idx}`}
+                        className="flex items-center justify-between p-2.5 rounded-lg bg-[#100C2A] border border-[#1E1938] hover:border-[#2D1B54] transition-colors"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {file.type.includes('pdf') ? (
+                            <FileText size={16} className="text-rose-400 shrink-0" />
+                          ) : (
+                            <ImageIcon size={16} className="text-purple-400 shrink-0" />
+                          )}
+                          <span className="text-xs text-white truncate font-medium">
+                            {file.name}
+                          </span>
+                          <span className="text-[10px] text-slate-500 font-mono shrink-0">
+                            {(file.size / (1024 * 1024)).toFixed(2)} MB
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => removeFile(idx)}
+                          className="p-1 text-slate-400 hover:text-rose-400 hover:bg-rose-950/40 rounded transition-colors ml-2"
+                          title="Remove file"
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
-            {files.length > 0 && (
-              <div className="mt-8 relative z-10">
-                <div className="flex items-center justify-between mb-3 border-b border-slate-200 dark:border-slate-800 pb-2">
-                  <h4 className="text-[10px] font-bold text-slate-500 tracking-widest uppercase">Target Material</h4>
-                  <span className="text-[10px] font-mono text-indigo-600 dark:text-indigo-400">{files.length} ITEMS</span>
+            {/* Right Column: Feature Checklist Card (4 cols on lg) */}
+            <div className="lg:col-span-4 bg-[#0B0A1F] rounded-2xl border border-[#1E1938] p-6 sm:p-8 flex flex-col justify-center shadow-xl">
+              <div className="space-y-6">
+                {/* Feature 1 */}
+                <div className="flex items-center gap-4">
+                  <div className="w-10 h-10 rounded-xl bg-purple-500/10 border border-purple-400/50 text-[#C084FC] flex items-center justify-center shadow-[0_0_15px_rgba(168,85,247,0.25)] shrink-0">
+                    <Check size={20} strokeWidth={3} />
+                  </div>
+                  <div>
+                    <h4 className="text-sm sm:text-base font-bold text-white tracking-wide">
+                      Analyze Concepts
+                    </h4>
+                  </div>
                 </div>
-                <ul className="space-y-2">
-                  {files.map((file, idx) => (
-                    <li key={idx} className="flex items-center justify-between bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 shadow-sm">
-                      <div className="flex items-center gap-3 overflow-hidden">
-                        {file.type.includes('pdf') ? <FileText size={16} className="text-rose-500 shrink-0" /> : <ImageIcon size={16} className="text-indigo-500 shrink-0" />}
-                        <span className="text-xs font-mono text-slate-700 dark:text-slate-300 truncate">{file.name}</span>
-                        <span className="text-[10px] text-slate-500 shrink-0">{(file.size / 1024 / 1024).toFixed(2)} MB</span>
-                      </div>
-                      <button
-                        onClick={(e) => { e.stopPropagation(); removeFile(idx); }}
-                        className="p-1.5 text-slate-400 hover:text-rose-500 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                      >
-                        <X size={14} />
-                      </button>
-                    </li>
+
+                {/* Feature 2 */}
+                <div className="flex items-center gap-4">
+                  <div className="w-10 h-10 rounded-xl bg-purple-500/10 border border-purple-400/50 text-[#C084FC] flex items-center justify-center shadow-[0_0_15px_rgba(168,85,247,0.25)] shrink-0">
+                    <Check size={20} strokeWidth={3} />
+                  </div>
+                  <div>
+                    <h4 className="text-sm sm:text-base font-bold text-white tracking-wide">
+                      Auto Detect Topics
+                    </h4>
+                  </div>
+                </div>
+
+                {/* Feature 3 */}
+                <div className="flex items-center gap-4">
+                  <div className="w-10 h-10 rounded-xl bg-purple-500/10 border border-purple-400/50 text-[#C084FC] flex items-center justify-center shadow-[0_0_15px_rgba(168,85,247,0.25)] shrink-0">
+                    <Check size={20} strokeWidth={3} />
+                  </div>
+                  <div>
+                    <h4 className="text-sm sm:text-base font-bold text-white tracking-wide">
+                      Generate MCQs
+                    </h4>
+                  </div>
+                </div>
+
+                {/* Feature 4 */}
+                <div className="flex items-center gap-4">
+                  <div className="w-10 h-10 rounded-xl bg-purple-500/10 border border-purple-400/50 text-[#C084FC] flex items-center justify-center shadow-[0_0_15px_rgba(168,85,247,0.25)] shrink-0">
+                    <Check size={20} strokeWidth={3} />
+                  </div>
+                  <div>
+                    <h4 className="text-sm sm:text-base font-bold text-white tracking-wide">
+                      Smart Explanations
+                    </h4>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Bottom Control Bar */}
+          <div className="bg-[#0B0A1F] rounded-2xl border border-[#1E1938] px-6 py-4 sm:py-5 flex flex-col lg:flex-row items-center justify-between gap-4 shadow-xl">
+            {/* Left side: Ground with Web Search & Question Count */}
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-4 sm:gap-6 w-full lg:w-auto">
+              {/* Ground with Web Search */}
+              <label className="flex items-center gap-3 cursor-pointer group select-none">
+                <div className="w-9 h-9 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 flex items-center justify-center shrink-0 group-hover:text-slate-300 transition-colors">
+                  <Globe size={18} />
+                </div>
+
+                <div className="relative flex items-center justify-center shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={useGoogleSearch}
+                    onChange={(e) => setUseGoogleSearch(e.target.checked)}
+                    className="peer sr-only"
+                  />
+                  <div className="w-12 h-6 bg-slate-800 border border-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-6 peer-checked:bg-gradient-to-r peer-checked:from-purple-600 peer-checked:to-indigo-600 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all after:shadow-sm" />
+                </div>
+
+                <div className="flex flex-col">
+                  <span className="text-xs sm:text-sm font-semibold text-white tracking-wide">
+                    Ground with Web Search
+                  </span>
+                  <span className="text-[11px] text-[#94A3B8] font-mono">
+                    Enhance accuracy context
+                  </span>
+                </div>
+              </label>
+
+              <div className="hidden sm:block w-px h-8 bg-[#1E1938]" />
+
+              {/* Question Count Selector */}
+              <div className="flex items-center justify-between sm:justify-start gap-3">
+                <div className="flex flex-col">
+                  <span className="text-xs font-semibold text-white tracking-wide">
+                    Question Count
+                  </span>
+                  <span className="text-[11px] text-[#94A3B8] font-mono">
+                    Target MCQs
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-1.5 bg-[#120F2E] p-1 rounded-xl border border-[#2D1B54]">
+                  {[5, 10, 15, 20].map((count) => (
+                    <button
+                      key={count}
+                      type="button"
+                      onClick={() => setQuestionCount(count)}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-mono font-bold transition-all ${
+                        questionCount === count
+                          ? 'bg-[#7C3AED] text-white shadow-[0_0_10px_rgba(124,58,237,0.5)]'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {count}
+                    </button>
                   ))}
-                </ul>
-              </div>
-            )}
-
-            {error && (
-              <div className="mt-6 flex items-start gap-3 bg-rose-50 dark:bg-rose-950/30 text-rose-600 dark:text-rose-400 p-4 rounded-lg border border-rose-200 dark:border-rose-900/50 text-xs font-mono relative z-10">
-                <AlertTriangle size={16} className="shrink-0 mt-0.5" />
-                <div>{error}</div>
-              </div>
-            )}
-
-            <div className="mt-8 pt-6 border-t border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-6 relative z-10">
-              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-6 w-full sm:w-auto">
-                <label className="flex items-center gap-3 cursor-pointer group">
-                  <div className="relative flex items-center justify-center shrink-0">
-                    <input
-                      type="checkbox"
-                      checked={useGoogleSearch}
-                      onChange={(e) => setUseGoogleSearch(e.target.checked)}
-                      className="peer sr-only"
-                    />
-                    <div className="w-10 h-6 bg-slate-200 dark:bg-slate-700 border border-slate-300 dark:border-slate-600 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:bg-indigo-600 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all"></div>
-                  </div>
-                  <div className="flex flex-col">
-                    <span className="text-[10px] font-bold uppercase tracking-widest text-slate-700 dark:text-slate-300">Ground with Web Search</span>
-                    <span className="text-[10px] font-mono text-slate-500 hidden sm:block">Enhance accuracy context via Google</span>
-                  </div>
-                </label>
-                
-                <div className="hidden sm:block w-px h-8 bg-slate-200 dark:bg-slate-800"></div>
-
-                <div className="flex items-center gap-3">
-                  <div className="flex flex-col">
-                    <span className="text-[10px] font-bold uppercase tracking-widest text-slate-700 dark:text-slate-300">Question Count</span>
-                    <span className="text-[10px] font-mono text-slate-500 hidden sm:block">Number of generated MCQs</span>
-                  </div>
                   <input
                     type="number"
                     min={1}
                     max={50}
                     value={questionCount}
-                    onChange={(e) => setQuestionCount(parseInt(e.target.value) || 10)}
-                    className="w-16 h-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-sm font-mono text-center focus:outline-none focus:border-indigo-500 text-slate-900 dark:text-white"
+                    onChange={(e) => setQuestionCount(Math.max(1, Math.min(50, parseInt(e.target.value) || 10)))}
+                    className="w-12 h-6 bg-transparent text-center text-xs font-mono font-bold text-white focus:outline-none border-l border-[#2D1B54] pl-1"
+                    title="Custom count (1-50)"
                   />
                 </div>
               </div>
-              <button
-                onClick={handleGenerate}
-                disabled={files.length === 0}
-                className="w-full sm:w-auto h-10 px-6 bg-indigo-600/90 hover:bg-indigo-500 rounded-lg flex items-center justify-center gap-2 text-xs font-bold uppercase tracking-widest text-white shadow-[0_0_20px_rgba(99,102,241,0.3)] disabled:opacity-50 disabled:shadow-none disabled:cursor-not-allowed transition-all"
-              >
-                <BrainCircuit size={16} /> Generate MCQs
-              </button>
             </div>
+
+            {/* Right side: Generate Button */}
+            <button
+              type="button"
+              onClick={handleGenerate}
+              disabled={files.length === 0 || isProcessing}
+              className="w-full lg:w-auto h-12 px-8 rounded-xl bg-gradient-to-r from-[#7C3AED] to-[#A855F7] hover:from-[#6D28D9] hover:to-[#9333EA] text-white font-bold text-sm tracking-wider uppercase flex items-center justify-center gap-2.5 shadow-[0_0_25px_rgba(168,85,247,0.35)] disabled:opacity-40 disabled:shadow-none disabled:cursor-not-allowed transition-all transform hover:scale-[1.02] active:scale-[0.98]"
+            >
+              <Sparkles size={18} className="text-white" />
+              <span>Generate MCQs</span>
+            </button>
           </div>
         </motion.div>
       )}
 
       {isProcessing && (
-        <div className="w-full h-[60vh] flex flex-col items-center justify-center gap-6">
-          <div className="relative w-24 h-24 flex items-center justify-center">
-            <div className="absolute inset-0 border-4 border-indigo-500/20 rounded-full"></div>
-            <div className="absolute inset-0 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin"></div>
-            <BrainCircuit size={32} className="text-indigo-500 animate-pulse" />
-          </div>
-          <div className="text-center">
-             <h3 className="text-lg font-bold text-slate-900 dark:text-white uppercase tracking-widest mb-2">Analyzing Study Material</h3>
-             <p className="text-xs text-slate-500 font-mono">Generating challenging MCQs...</p>
+        <div className="w-full max-w-2xl mx-auto py-16 px-4 flex flex-col items-center justify-center">
+          <div className="w-full p-8 rounded-2xl bg-[#0B0A1F] border border-[#2D1B54] shadow-[0_0_40px_rgba(168,85,247,0.2)] flex flex-col items-center text-center relative overflow-hidden animate-in fade-in duration-300">
+            {/* Ambient subtle glow */}
+            <div className="absolute inset-0 bg-gradient-to-b from-purple-500/10 to-transparent pointer-events-none" />
+
+            <div className="relative w-20 h-20 mb-6 flex items-center justify-center">
+              <div className="absolute inset-0 border-4 border-purple-500/20 rounded-full animate-pulse" />
+              <div className="absolute inset-0 border-4 border-t-[#C084FC] border-r-purple-500 border-b-transparent border-l-transparent rounded-full animate-spin" />
+              <BrainCircuit size={32} className="text-[#C084FC] animate-pulse" />
+            </div>
+
+            <h3 className="text-xl sm:text-2xl font-bold text-white mb-2 tracking-wide">
+              Analyzing Study Material
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-400 max-w-md mx-auto mb-6 leading-relaxed">
+              Synthesizing core concepts, crafting plausible distractors, and writing step-by-step rationale...
+            </p>
+
+            {/* Visual Progress Bar */}
+            <div className="w-full max-w-md bg-[#050414] h-2.5 rounded-full overflow-hidden p-0.5 border border-[#2D1B54]">
+              <div className="bg-gradient-to-r from-purple-600 via-[#C084FC] to-indigo-500 h-full rounded-full animate-pulse w-3/4 shadow-[0_0_12px_rgba(192,132,252,0.6)]" />
+            </div>
+            <span className="text-[11px] font-mono text-[#C084FC] mt-3 font-semibold">
+              Generating {questionCount} Exam-Style Questions
+            </span>
           </div>
         </div>
       )}
@@ -387,28 +610,18 @@ export function NotesToMcqGenerator() {
            className="w-full"
         >
           {isDashboardView ? (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm">
-                <button
-                  onClick={() => setIsDashboardView(false)}
-                  className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold uppercase tracking-wider text-xs rounded-lg transition-colors flex items-center gap-2"
-                >
-                  <ChevronLeft size={16} />
-                  Back to Exam / Question Review
-                </button>
-                <span className="text-xs font-mono font-bold text-slate-500 uppercase">
-                  {currentTestTitle || 'Generated Note Quiz'}
-                </span>
-              </div>
-
-              <AnalyticsDashboard
-                results={results}
-                attempts={attempts}
-                timeSpentSeconds={timeSpent}
-                onReviewMistakes={() => setIsDashboardView(false)}
-                onReviewMiskakes={() => setIsDashboardView(false)}
-              />
-            </div>
+            <AnalyticsDashboard
+              results={results}
+              attempts={attempts}
+              timeSpentSeconds={timeSpent}
+              testTitle={currentTestTitle || 'Generated Note Quiz'}
+              testCategory="Notes to MCQ Quiz"
+              candidateName={auth.currentUser?.displayName || (auth.currentUser?.email ? auth.currentUser.email.split('@')[0] : 'Cadet')}
+              candidateEmail={auth.currentUser?.email || undefined}
+              onBackToExam={() => setIsDashboardView(false)}
+              onReviewMistakes={() => setIsDashboardView(false)}
+              onReviewAll={() => setIsDashboardView(false)}
+            />
           ) : (
             <ExamInterface
               questions={results}
@@ -427,6 +640,8 @@ export function NotesToMcqGenerator() {
               onExportJSON={exportJSON}
               onReset={resetAll}
               userLoggedIn={!!auth.currentUser}
+              candidateName={auth.currentUser?.displayName || (auth.currentUser?.email ? auth.currentUser.email.split('@')[0] : 'Cadet')}
+              candidateEmail={auth.currentUser?.email || undefined}
             />
           )}
         </motion.div>
